@@ -4,20 +4,34 @@ import { SortableHead } from "@/components/SortableHead"
 import { SortControl } from "@/components/SortControl"
 import { NoMatchesRow } from "@/components/TableFilters"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useIsBelowSm } from "@/hooks/use-mobile"
+import type { RowSelection } from "@/hooks/use-row-selection"
 import type { Sort } from "@/hooks/use-sort"
 import { rowClick } from "@/lib/rowClick"
 import { SeverityBadge } from "@/features/reviews/badges"
 import { changeLabel } from "@/features/reviews/links"
 import { IgnoreFindingDialog } from "./IgnoreFindingDialog"
-import { CATEGORY_LABEL, KIND_LABEL } from "./options"
+import { canBulkIgnore, CATEGORY_LABEL, KIND_LABEL } from "./options"
 import { ReopenFindingDialog } from "./ReopenFindingDialog"
 import { StateBadge } from "./StateBadge"
 import type { FindingRow, FindingSortKey } from "./types"
 import { findingLocation } from "@/features/reviews/findingLocation"
+
+function SelectFinding({ finding, selection, className }: { finding: FindingRow; selection: RowSelection; className?: string }) {
+  if (!canBulkIgnore(finding)) return null
+  return (
+    <Checkbox
+      className={className}
+      checked={selection.isSelected(finding.id)}
+      onCheckedChange={(checked) => selection.setSelected(finding.id, checked === true)}
+      aria-label={`Select ${finding.title}`}
+    />
+  )
+}
 
 // The page has room for the name; the owner is in the tooltip.
 function repoName(fullPath: string) {
@@ -51,7 +65,7 @@ function FindingActions({ finding }: { finding: FindingRow }) {
         </DropdownMenuContent>
       </DropdownMenu>
       {/* A sibling of the menu, not inside it, so it stays mounted after the menu closes. */}
-      <IgnoreFindingDialog finding={ignoring ? finding : null} onOpenChange={setIgnoring} />
+      <IgnoreFindingDialog findings={ignoring ? [finding] : null} onOpenChange={setIgnoring} />
       <ReopenFindingDialog finding={reopening ? finding : null} onOpenChange={setReopening} />
     </>
   )
@@ -70,7 +84,15 @@ const COLUMNS: { key: FindingSortKey; label: string }[] = [
 
 // Below `sm` the columns become a stacked card per finding, so the list
 // reflows at 320px instead of scrolling sideways (WCAG 1.4.10).
-function FindingCard({ finding, onOpen }: { finding: FindingRow; onOpen: (finding: FindingRow) => void }) {
+function FindingCard({
+  finding,
+  onOpen,
+  selection,
+}: {
+  finding: FindingRow
+  onOpen: (finding: FindingRow) => void
+  selection?: RowSelection
+}) {
   const meta = [
     CATEGORY_LABEL[finding.category] ?? finding.category,
     KIND_LABEL[finding.kind] ?? finding.kind,
@@ -79,6 +101,7 @@ function FindingCard({ finding, onOpen }: { finding: FindingRow; onOpen: (findin
   return (
     <li onClick={rowClick(() => onOpen(finding))} className="flex cursor-pointer flex-col gap-2 border-b py-3 last:border-0">
       <div className="flex items-start gap-2">
+        {selection && <SelectFinding finding={finding} selection={selection} className="mt-1" />}
         <div className="min-w-0 flex-1">
           <button
             type="button"
@@ -115,6 +138,7 @@ export function FindingsTable({
   onSortChange,
   onOpen,
   emptyMessage,
+  selection,
 }: {
   findings: FindingRow[]
   // Applied by the server, since the list is paged there.
@@ -125,7 +149,10 @@ export function FindingsTable({
   onOpen: (finding: FindingRow) => void
   // Shown in place of rows; the headers stay so the table keeps its shape.
   emptyMessage: ReactNode
+  // Checkboxes for a bulk action; left out, the list has none.
+  selection?: RowSelection
 }) {
+  const selectable = selection ? findings.some(canBulkIgnore) : false
   const cards = useIsBelowSm()
   if (cards) {
     return (
@@ -134,7 +161,7 @@ export function FindingsTable({
         {findings.length ? (
           <ul aria-label="Findings">
             {findings.map((finding) => (
-              <FindingCard key={finding.id} finding={finding} onOpen={onOpen} />
+              <FindingCard key={finding.id} finding={finding} onOpen={onOpen} selection={selection} />
             ))}
           </ul>
         ) : (
@@ -148,6 +175,16 @@ export function FindingsTable({
     <Table>
       <TableHeader>
         <TableRow>
+          {selection && (
+            <TableHead className="w-8">
+              <Checkbox
+                checked={selection.pageChecked}
+                onCheckedChange={(checked) => selection.setPageSelected(checked === true)}
+                disabled={!selectable}
+                aria-label="Select all findings on this page"
+              />
+            </TableHead>
+          )}
           {COLUMNS.map((column) => (
             <SortableHead key={column.key} label={column.label} sortKey={column.key} sort={sort} onSort={onSort} />
           ))}
@@ -155,9 +192,15 @@ export function FindingsTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {!findings.length && <NoMatchesRow colSpan={COLUMNS.length + 1}>{emptyMessage}</NoMatchesRow>}
+        {!findings.length && <NoMatchesRow colSpan={COLUMNS.length + (selection ? 2 : 1)}>{emptyMessage}</NoMatchesRow>}
         {findings.map((finding) => (
           <TableRow key={finding.id} onClick={rowClick(() => onOpen(finding))} className="cursor-pointer">
+            {selection && (
+              // A near miss on the checkbox should not open the finding.
+              <TableCell onClick={(event) => event.stopPropagation()}>
+                <SelectFinding finding={finding} selection={selection} />
+              </TableCell>
+            )}
             <TableCell className="max-w-md whitespace-normal">
               <button
                 type="button"

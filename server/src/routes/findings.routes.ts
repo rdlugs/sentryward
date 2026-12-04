@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  bulkIgnoreFindings,
   getFinding,
   getFindingCalibration,
   getFindingStats,
@@ -17,5 +18,6 @@ findingsRouter.get("/", listFindings);
 // Before "/:id", which would reject "stats" as a malformed id.
 findingsRouter.get("/stats", getFindingStats);
 findingsRouter.get("/calibration", getFindingCalibration);
+findingsRouter.post("/bulk", bulkIgnoreFindings);
 findingsRouter.get("/:id", getFinding);
 findingsRouter.patch("/:id", updateFinding);

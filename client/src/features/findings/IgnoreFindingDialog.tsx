@@ -17,7 +17,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { applyServerErrors } from "@/features/auth/applyServerErrors"
-import { useSetFindingState } from "./api"
+import { useBulkIgnoreFindings, useSetFindingState } from "./api"
 import { IGNORE_REASON_LABEL, IGNORE_REASONS } from "./options"
 import type { FindingRow, IgnoreReason } from "./types"
 
@@ -33,15 +33,22 @@ type IgnoreInput = z.infer<typeof ignoreSchema>
 
 // Ignoring hides a finding from the open list for good (later runs leave it
 // ignored), so it asks why, and keeps the answer for whoever looks later.
+// One dialog for one finding or a selection: a single one keeps its own
+// route, so its failure message stays specific.
 export function IgnoreFindingDialog({
-  finding,
+  findings,
   onOpenChange,
+  onIgnored,
 }: {
-  finding: Pick<FindingRow, "id" | "title"> | null
+  findings: Pick<FindingRow, "id" | "title">[] | null
   onOpenChange: (open: boolean) => void
+  onIgnored?: () => void
 }) {
   const setState = useSetFindingState()
+  const bulk = useBulkIgnoreFindings()
   const form = useForm<IgnoreInput>({ resolver: zodResolver(ignoreSchema), defaultValues: { note: "" } })
+  const count = findings?.length ?? 0
+  const single = count === 1 ? findings![0] : null
 
   function handleOpenChange(next: boolean) {
     onOpenChange(next)
@@ -49,10 +56,16 @@ export function IgnoreFindingDialog({
   }
 
   async function onSubmit({ reason, note }: IgnoreInput) {
-    if (!finding) return
+    if (!findings?.length) return
     try {
-      await setState.mutateAsync({ id: finding.id, state: "ignored", reason, ...(note ? { note } : {}) })
-      toast.success("Finding ignored")
+      if (single) {
+        await setState.mutateAsync({ id: single.id, state: "ignored", reason, ...(note ? { note } : {}) })
+        toast.success("Finding ignored")
+      } else {
+        await bulk.mutateAsync({ ids: findings.map((f) => f.id), reason, ...(note ? { note } : {}) })
+        toast.success(`${count} findings ignored`)
+      }
+      onIgnored?.()
       handleOpenChange(false)
     } catch (error) {
       applyServerErrors(error, form.setError)
@@ -60,14 +73,20 @@ export function IgnoreFindingDialog({
   }
 
   return (
-    <Dialog open={finding !== null} onOpenChange={handleOpenChange}>
+    <Dialog open={findings !== null && count > 0} onOpenChange={handleOpenChange}>
       <DialogContent>
         <form onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-4">
           <DialogHeader>
-            <DialogTitle>Ignore this finding?</DialogTitle>
+            <DialogTitle>{single ? "Ignore this finding?" : `Ignore ${count} findings?`}</DialogTitle>
             <DialogDescription>
-              <span className="font-medium text-foreground">{finding?.title}</span> stays ignored on later runs
-              until you reopen it.
+              {single ? (
+                <>
+                  <span className="font-medium text-foreground">{single.title}</span> stays ignored on later runs
+                  until you reopen it.
+                </>
+              ) : (
+                "They stay ignored on later runs until you reopen them."
+              )}
             </DialogDescription>
           </DialogHeader>
           <Controller
@@ -132,7 +151,7 @@ export function IgnoreFindingDialog({
             </DialogClose>
             <Button type="submit" variant="destructive" disabled={form.formState.isSubmitting}>
               {form.formState.isSubmitting ? <Loader2 className="animate-spin" /> : <EyeOff />}
-              Ignore finding
+              {single ? "Ignore finding" : `Ignore ${count} findings`}
             </Button>
           </DialogFooter>
         </form>

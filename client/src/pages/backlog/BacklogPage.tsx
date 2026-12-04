@@ -1,18 +1,23 @@
-import { useEffect, useMemo } from "react"
-import { AlertTriangle } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
+import { AlertTriangle, EyeOff } from "lucide-react"
+import { BulkSelectionBar } from "@/components/BulkSelectionBar"
 import { PageHeader } from "@/components/PageHeader"
 import { PageShell } from "@/components/PageShell"
 import { ActiveFilterChips, FilterPopover, FilterSelect, FilterToolbar, SearchInput } from "@/components/TableFilters"
 import { TablePagination } from "@/components/TablePagination"
 import { Alert, AlertTitle } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useRowSelection } from "@/hooks/use-row-selection"
 import { useRepos } from "@/features/forge/api"
 import { CATEGORY_OPTIONS, KIND_OPTIONS, SEVERITY_OPTIONS } from "@/features/findings/options"
 import { useBacklog } from "@/features/backlog/api"
 import { BacklogStatsStrip } from "@/features/backlog/BacklogStatsStrip"
 import { BacklogTable } from "@/features/backlog/BacklogTable"
-import { AGE_OPTIONS, BACKLOG_STATE_OPTIONS, ORIGIN_OPTIONS } from "@/features/backlog/options"
+import { DismissBacklogDialog } from "@/features/backlog/DismissBacklogDialog"
+import type { BacklogItem } from "@/features/backlog/types"
+import { AGE_OPTIONS, BACKLOG_STATE_OPTIONS, canBulkDismiss, ORIGIN_OPTIONS } from "@/features/backlog/options"
 import { useBacklogFilters } from "@/features/backlog/useBacklogFilters"
 
 export function BacklogPage() {
@@ -32,6 +37,14 @@ export function BacklogPage() {
   useEffect(() => {
     if (pagination.page > lastPage) pagination.setPage(lastPage)
   }, [pagination, lastPage])
+  // Selection is per page and per filter set: the list is paged on the server,
+  // so only rows on screen can be chosen.
+  const rows = data?.items ?? []
+  const { chosen, selection, clear } = useRowSelection(
+    rows.filter(canBulkDismiss).map((item) => item.id),
+    JSON.stringify(filters.params),
+  )
+  const [dismissing, setDismissing] = useState<BacklogItem[] | null>(null)
 
   return (
     <PageShell>
@@ -104,6 +117,18 @@ export function BacklogPage() {
         </FilterPopover>
         <SearchInput label="Search backlog" value={values.query} onChange={setters.setQuery} />
       </FilterToolbar>
+      {chosen.length > 0 && (
+        <BulkSelectionBar count={chosen.length} onClear={clear}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setDismissing(rows.filter((item) => chosen.includes(item.id)))}
+          >
+            <EyeOff />
+            Dismiss
+          </Button>
+        </BulkSelectionBar>
+      )}
       {isPending ? (
         <Skeleton className="h-40 w-full" />
       ) : isError ? (
@@ -123,6 +148,7 @@ export function BacklogPage() {
                   ? "No backlog items match your filters."
                   : "The backlog is empty. Findings still open when a change merges will show up here."
               }
+              selection={selection}
             />
             {data.total > 0 && (
               <TablePagination
@@ -136,6 +162,7 @@ export function BacklogPage() {
           </CardContent>
         </Card>
       )}
+      <DismissBacklogDialog items={dismissing} onOpenChange={(open) => !open && setDismissing(null)} onDismissed={clear} />
     </PageShell>
   )
 }

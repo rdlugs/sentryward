@@ -1,13 +1,24 @@
-import { useEffect } from "react"
-import { AlertTriangle } from "lucide-react"
+import { useEffect, useState } from "react"
+import { AlertTriangle, EyeOff } from "lucide-react"
+import { BulkSelectionBar } from "@/components/BulkSelectionBar"
 import { ActiveFilterChips, FilterPopover, FilterSelect, FilterToolbar, SearchInput } from "@/components/TableFilters"
 import { TablePagination } from "@/components/TablePagination"
 import { Alert, AlertTitle } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useRowSelection } from "@/hooks/use-row-selection"
 import { useFindings, type FindingQuery } from "./api"
 import { FindingsTable } from "./FindingsTable"
-import { CATEGORY_OPTIONS, KIND_OPTIONS, LIFECYCLE_OPTIONS, SEVERITY_OPTIONS, STATE_OPTIONS } from "./options"
+import { IgnoreFindingDialog } from "./IgnoreFindingDialog"
+import {
+  canBulkIgnore,
+  CATEGORY_OPTIONS,
+  KIND_OPTIONS,
+  LIFECYCLE_OPTIONS,
+  SEVERITY_OPTIONS,
+  STATE_OPTIONS,
+} from "./options"
 import type { FindingRow } from "./types"
 import type { FindingFilters } from "./useFindingFilters"
 
@@ -19,6 +30,8 @@ interface FindingListProps {
   // Fixed params the filters cannot change, e.g. only false positives.
   scope?: Partial<FindingQuery>
   showState?: boolean
+  // Row checkboxes and an "Ignore" action for the selection.
+  bulkIgnore?: boolean
   searchLabel: string
   emptyMessage: { none: string; noMatch: string }
   onOpen: (row: FindingRow) => void
@@ -30,12 +43,22 @@ export function FindingList({
   id,
   scope,
   showState = false,
+  bulkIgnore = false,
   searchLabel,
   emptyMessage,
   onOpen,
 }: FindingListProps) {
   const { values, setters, pagination } = filters
-  const { data, isPending, isError } = useFindings({ ...filters.params, ...scope })
+  const query = { ...filters.params, ...scope }
+  const { data, isPending, isError } = useFindings(query)
+  // Selection is per page and per filter set: the list is paged on the server,
+  // so only rows on screen can be chosen.
+  const rows = data?.findings ?? []
+  const { chosen, selection, clear } = useRowSelection(
+    rows.filter(canBulkIgnore).map((f) => f.id),
+    JSON.stringify(query),
+  )
+  const [ignoring, setIgnoring] = useState<FindingRow[] | null>(null)
   // A page past the end (e.g. after ignoring the last row) falls back to the last real page.
   const lastPage = data ? Math.max(1, Math.ceil(data.total / pagination.size)) : 1
   useEffect(() => {
@@ -105,6 +128,18 @@ export function FindingList({
         </FilterPopover>
         <SearchInput label={searchLabel} value={values.query} onChange={setters.setQuery} />
       </FilterToolbar>
+      {bulkIgnore && chosen.length > 0 && (
+        <BulkSelectionBar count={chosen.length} onClear={clear}>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setIgnoring(rows.filter((f) => chosen.includes(f.id)))}
+          >
+            <EyeOff />
+            Ignore
+          </Button>
+        </BulkSelectionBar>
+      )}
       {isPending ? (
         <Skeleton className="h-40 w-full" />
       ) : isError ? (
@@ -122,6 +157,7 @@ export function FindingList({
               onSortChange={filters.setSort}
               onOpen={onOpen}
               emptyMessage={filters.narrowed ? emptyMessage.noMatch : emptyMessage.none}
+              selection={bulkIgnore ? selection : undefined}
             />
             {data.total > 0 && (
               <TablePagination
@@ -134,6 +170,9 @@ export function FindingList({
             )}
           </CardContent>
         </Card>
+      )}
+      {bulkIgnore && (
+        <IgnoreFindingDialog findings={ignoring} onOpenChange={(open) => !open && setIgnoring(null)} onIgnored={clear} />
       )}
     </>
   )

@@ -614,6 +614,38 @@ describe("Findings page", () => {
     expect(screen.queryByRole("button", { name: "Remove State filter" })).toBeNull()
   })
 
+  it("ignores the selected findings in one request, offering no checkbox on ignored ones", async () => {
+    const second: FindingRow = { ...finding, id: "f-2", title: "Unchecked null" }
+    let sent: unknown
+    mockApi({
+      "GET /api/findings?page=1&limit=10": page([finding, second, falsePositive]),
+      "POST /api/findings/bulk": (init?: RequestInit) => {
+        sent = JSON.parse(String(init?.body))
+        return jsonResponse(200, { updated: 2 })
+      },
+    })
+    renderWithProviders(<App />, { route: "/findings" })
+
+    await screen.findByText("Unused import flagged")
+    expect(screen.queryByRole("checkbox", { name: "Select Unused import flagged" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("region", { name: "Bulk actions" })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all findings on this page" }))
+    const bar = screen.getByRole("region", { name: "Bulk actions" })
+    expect(bar).toHaveTextContent("2 selected")
+    // Ticking a row does not open its details.
+    expect(screen.queryByRole("dialog", { name: "SQL built from input" })).not.toBeInTheDocument()
+
+    await userEvent.click(within(bar).getByRole("button", { name: "Ignore" }))
+    const dialog = await screen.findByRole("dialog", { name: "Ignore 2 findings?" })
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Why are you dismissing this?" }))
+    await userEvent.click(await screen.findByRole("option", { name: /^Intentional/ }))
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ignore 2 findings" }))
+
+    await waitFor(() => expect(sent).toEqual({ ids: ["f-1", "f-2"], reason: "intentional" }))
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Bulk actions" })).not.toBeInTheDocument())
+  })
+
   it("asks why before ignoring a finding from its row menu", async () => {
     let sent: unknown
     mockApi({

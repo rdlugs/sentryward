@@ -66,3 +66,14 @@ export function useSetBacklogState() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["backlog"] }),
   })
 }
+
+// One request for every selected item: the server checks they all belong to
+// the workspace before dismissing any of them.
+export function useBulkDismissBacklog() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { ids: string[]; note?: string }) =>
+      api<{ updated: number }>("/backlog/bulk", { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["backlog"] }),
+  })
+}

@@ -118,6 +118,36 @@ describe("Backlog page", () => {
     expect(JSON.parse(String(init.body))).toEqual({ state: "dismissed", note: "Module is going away" })
   })
 
+  it("dismisses the selected open items in one request", async () => {
+    const other: BacklogItem = { ...item, id: "b-3", title: "Missing timeout" }
+    const post = vi.fn(() => jsonResponse(200, { updated: 2 }))
+    mockApi({
+      "GET /api/backlog/stats": stats,
+      "GET /api/backlog?page=1&limit=10": page([item, other, fixed]),
+      "POST /api/backlog/bulk": post,
+    })
+    renderWithProviders(<App />, { route: "/backlog?state=all" })
+
+    await screen.findByText("Unchecked null")
+    // A resolved item cannot be dismissed, so it has no checkbox.
+    expect(screen.queryByRole("checkbox", { name: "Select Unchecked null" })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select SQL built from input" }))
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select Missing timeout" }))
+    const bar = screen.getByRole("region", { name: "Bulk actions" })
+    expect(bar).toHaveTextContent("2 selected")
+    expect(screen.getByRole("checkbox", { name: "Select all open items on this page" })).toBeChecked()
+
+    await userEvent.click(within(bar).getByRole("button", { name: "Dismiss" }))
+    const dialog = await screen.findByRole("dialog", { name: "Dismiss 2 backlog items?" })
+    await userEvent.type(within(dialog).getByLabelText(/Why is it not worth fixing/), "Module is going away")
+    await userEvent.click(within(dialog).getByRole("button", { name: "Dismiss 2 items" }))
+
+    await waitFor(() => expect(post).toHaveBeenCalled())
+    const [init] = post.mock.calls[0] as unknown as [RequestInit]
+    expect(JSON.parse(String(init.body))).toEqual({ ids: ["b-1", "b-3"], note: "Module is going away" })
+  })
+
   it("shows how a resolved item was resolved, and reopens it", async () => {
     const patch = vi.fn(() => jsonResponse(200, { item: { ...fixed, state: "open" } }))
     mockApi({
