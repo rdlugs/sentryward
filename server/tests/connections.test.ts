@@ -263,7 +263,6 @@ describe("PUT /api/connections/order", () => {
     expect((await prisma.forgeConnection.findUniqueOrThrow({ where: { id: a.id } })).position).toBeNull();
   });
 });
-
 describe("GET /api/connections/:id/status", () => {
   const gitlabConnection = (owner = workspaceId) =>
     prisma.forgeConnection.create({
@@ -375,6 +374,14 @@ describe("GET /api/connections/:id/status", () => {
     expect(await statusFor(connection.id)).toBe("revoked");
   });
 
+  it("400s when the connection ID is not a UUID", async () => {
+    const res = await request(app)
+      .get("/api/connections/not-a-uuid/status")
+      .set("Cookie", cookie);
+
+    expect(res.status).toBe(400);
+  });
+
   it("404s on someone else's connection and requires authentication", async () => {
     const other = await createUser("other@example.com");
     const theirs = await gitlabConnection(other.workspace.id);
@@ -385,6 +392,14 @@ describe("GET /api/connections/:id/status", () => {
 });
 
 describe("GET /api/connections/:id", () => {
+  it("400s when the connection ID is not a UUID", async () => {
+    const res = await request(app)
+      .get("/api/connections/not-a-uuid")
+      .set("Cookie", cookie);
+
+    expect(res.status).toBe(400);
+  });
+
   it("returns the connection with its enabled repositories and recent reviews", async () => {
     const connection = await prisma.forgeConnection.create({
       data: {
@@ -491,6 +506,14 @@ describe("a GitHub App connection detached by an uninstall", () => {
 });
 
 describe("DELETE /api/connections/:id", () => {
+  it("400s when the connection ID is not a UUID", async () => {
+    const res = await request(app)
+      .delete("/api/connections/not-a-uuid")
+      .set("Cookie", cookie);
+
+    expect(res.status).toBe(400);
+  });
+
   it("deletes the caller's connection and 404s on someone else's", async () => {
     const other = await createUser("other@example.com");
     const mine = await prisma.forgeConnection.create({
@@ -505,7 +528,6 @@ describe("DELETE /api/connections/:id", () => {
     expect(await prisma.forgeConnection.count()).toBe(1);
   });
 });
-
 describe("GitHub App installation", () => {
   const state = (sub: string, purpose = "github-install", stateWorkspace = workspaceId) =>
     jwt.sign({ sub, purpose, workspaceId: stateWorkspace }, env.JWT_SECRET, { expiresIn: "10m" });

@@ -81,3 +81,8 @@ export const githubCallbackSchema = z.object({
   state: z.string().min(1),
   code: z.string().optional(),
 });
+
+// Validate connection IDs from route parameters before querying the database.
+export const connectionIdParamSchema = z.object({
+  id: z.uuid(),
+});
