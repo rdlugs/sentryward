@@ -817,6 +817,12 @@ describe("POST /api/webhooks/github/:repoId", () => {
 });
 
 describe("POST /api/webhooks/gitlab/:repoId", () => {
+  it("rejects a malformed repository id as invalid credentials", async () => {
+    const res = await sendGitlab("not-a-uuid", "Merge Request Hook", mrEvent("open"));
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ message: "Invalid webhook credentials" });
+  });
+
   it("rejects a wrong token and an unknown repository alike", async () => {
     const repo = await gitlabRepo();
     expect((await sendGitlab(repo.id, "Merge Request Hook", mrEvent("open"), "nope")).status).toBe(401);
