@@ -29,13 +29,22 @@ describe("useRowSelection", () => {
     expect(result.current.selection.pageChecked).toBe(false)
   })
 
-  it("selects only the selectable rows from the header", () => {
+  it("counts only the selectable rows in chosen and the header state", () => {
     const { result } = setup(["a", "b"])
+    // "c" is not on the page, so it must not reach an action or the header.
+    act(() => {
+      result.current.selection.setSelected("c", true)
+      result.current.selection.setSelected("a", true)
+    })
+    expect(result.current.chosen).toEqual(["a"])
+    expect(result.current.selection.pageChecked).toBe("indeterminate")
+
     act(() => result.current.selection.setPageSelected(true))
-    expect(result.current.selection.isSelected("c")).toBe(false)
+    expect(result.current.chosen).toEqual(["a", "b"])
     expect(result.current.selection.pageChecked).toBe(true)
 
     act(() => result.current.selection.setPageSelected(false))
     expect(result.current.chosen).toEqual([])
+    expect(result.current.selection.pageChecked).toBe(false)
   })
 })

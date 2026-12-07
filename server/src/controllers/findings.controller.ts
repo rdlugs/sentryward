@@ -332,21 +332,24 @@ export async function bulkIgnoreFindings(req: Request, res: Response) {
   const { ids, reason, note } = bulkIgnoreFindingsSchema.parse(req.body);
   const owned = await prisma.finding.findMany({
     where: { id: { in: ids }, ...ownedBy(req.workspaceId!) },
-    select: { id: true, lifecycle: true },
+    select: { id: true },
   });
   if (owned.length !== ids.length) {
     throw new HttpError(404, "Finding not found");
   }
   // As in updateFinding: a resolved finding is no longer "fixed" or
-  // "invalidated" once it is ignored.
-  const gone = owned.filter((f) => f.lifecycle === "fixed" || f.lifecycle === "invalidated").map((f) => f.id);
+  // "invalidated" once it is ignored. Filtered in the write, not from the read
+  // above, so a lifecycle change the worker makes in between is still caught.
   const ignoredAt = new Date();
   await prisma.$transaction([
     prisma.finding.updateMany({
       where: { id: { in: ids } },
       data: { state: "ignored", ignoredAt, ignoreReason: reason, ignoreNote: note || null, resolvedAt: null },
     }),
-    prisma.finding.updateMany({ where: { id: { in: gone } }, data: { lifecycle: "still_open" } }),
+    prisma.finding.updateMany({
+      where: { id: { in: ids }, lifecycle: { in: ["fixed", "invalidated"] } },
+      data: { lifecycle: "still_open" },
+    }),
   ]);
   res.json({ updated: ids.length });
 }
