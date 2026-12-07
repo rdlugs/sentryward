@@ -26,6 +26,7 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 - `GET /api/connections/:id`, `GET /api/connections/:id/status` and
   `DELETE /api/connections/:id` now answer 400 for an id that is not a UUID
   instead of 500 (#329).
+- Repository webhooks with malformed IDs now return 401 instead of 500 (#330).
 - The changed-files button on the review detail page now reads "1 file" for a one-file review instead of "1 files" (#332).
 - An empty per-purpose model (PR summary, verification, deep review
   specialist) said it would use the default model. It now names the model
