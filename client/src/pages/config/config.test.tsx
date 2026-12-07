@@ -973,7 +973,7 @@ describe("Configuration page", { timeout: 20_000 }, () => {
     expect(bodies).toHaveLength(sent)
   })
 
-  it("resets the global config with an empty object", async () => {
+  it("asks for confirmation before resetting the global config", async () => {
     let body: unknown
     mockApi(
       globalRoutes({
@@ -990,8 +990,19 @@ describe("Configuration page", { timeout: 20_000 }, () => {
     renderWithProviders(<App />, { route: "/configuration" })
 
     await userEvent.click(await screen.findByRole("button", { name: "Reset to defaults" }))
+    const dialog = await screen.findByRole("dialog")
+    expect(body).toBeUndefined()
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(body).toBeUndefined()
+
+    await userEvent.click(screen.getByRole("button", { name: "Reset to defaults" }))
+    const confirmDialog = await screen.findByRole("dialog")
+    await userEvent.click(within(confirmDialog).getByRole("button", { name: "Reset" }))
 
     await waitFor(() => expect(body).toEqual({ revision: "g1", settings: { llm: { connection: "openai" } } }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
   })
 
   it("switches between the global config and a repository on the same tab", async () => {
