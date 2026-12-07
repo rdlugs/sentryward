@@ -108,7 +108,7 @@ export function GlobalConfigForm(props: {
           <DialogHeader>
             <DialogTitle>Reset global config to defaults?</DialogTitle>
             <DialogDescription>
-              This resets every global review setting to its default value while keeping your selected LLM connection.
+              This resets every global review setting to its default value while keeping your selected LLM connection. This is saved immediately.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
