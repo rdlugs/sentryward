@@ -263,6 +263,7 @@ describe("PUT /api/connections/order", () => {
     expect((await prisma.forgeConnection.findUniqueOrThrow({ where: { id: a.id } })).position).toBeNull();
   });
 });
+
 describe("GET /api/connections/:id/status", () => {
   const gitlabConnection = (owner = workspaceId) =>
     prisma.forgeConnection.create({
@@ -528,6 +529,7 @@ describe("DELETE /api/connections/:id", () => {
     expect(await prisma.forgeConnection.count()).toBe(1);
   });
 });
+
 describe("GitHub App installation", () => {
   const state = (sub: string, purpose = "github-install", stateWorkspace = workspaceId) =>
     jwt.sign({ sub, purpose, workspaceId: stateWorkspace }, env.JWT_SECRET, { expiresIn: "10m" });
