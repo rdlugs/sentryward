@@ -28,6 +28,7 @@ import { removeWebhook } from "../services/webhooks.ts";
 import { loadMembership, requireRole } from "../services/workspaces.ts";
 import { GitLabAdapter } from "../review/forge/gitlab.ts";
 import {
+  connectionIdParamSchema,
   githubCallbackSchema,
   githubInstallSchema,
   gitlabOAuthCallbackSchema,
@@ -96,7 +97,8 @@ const RECENT_REVIEWS = 5;
 // Everything the details sheet shows, from the database only; credential
 // health is the separate (slower) status check.
 export async function getConnection(req: Request, res: Response) {
-  const connection = await loadWorkspaceConnection(req.workspaceId!, String(req.params.id));
+  const { id } = connectionIdParamSchema.parse(req.params);
+  const connection = await loadWorkspaceConnection(req.workspaceId!, id);
   const provider = providerFor(connection.provider);
   // A trial never speaks for its change, so it is not one of the
   // connection's reviews.
@@ -154,7 +156,8 @@ export async function getConnection(req: Request, res: Response) {
 // The answer is stored, so a revoked token pauses automatic reviews and a
 // working one resumes them; an unreachable forge proves neither.
 export async function connectionStatus(req: Request, res: Response) {
-  const connection = await loadWorkspaceConnection(req.workspaceId!, String(req.params.id));
+  const { id } = connectionIdParamSchema.parse(req.params);
+  const connection = await loadWorkspaceConnection(req.workspaceId!, id);
   let status: "active" | "revoked" | "unreachable";
   try {
     await providerFor(connection.provider).checkCredentials(connection);
@@ -407,8 +410,9 @@ export async function gitlabOAuthCallback(req: Request, res: Response) {
 }
 
 export async function deleteConnection(req: Request, res: Response) {
+  const { id } = connectionIdParamSchema.parse(req.params);
   const connection = await prisma.forgeConnection.findFirst({
-    where: { id: String(req.params.id), workspaceId: req.workspaceId },
+    where: { id, workspaceId: req.workspaceId },
     include: { repositories: true },
   });
   if (!connection) {
