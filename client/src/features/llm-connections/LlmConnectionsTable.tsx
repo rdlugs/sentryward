@@ -6,7 +6,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAuth } from "@/features/auth/useAuth"
-import { useApiKeys, type ApiKey, type LlmProvider } from "./api"
+import { useApiKeys, type ApiKey } from "./api"
 import { DetailsSheet } from "./DetailsSheet"
 import { KeySheet } from "./KeySheet"
 import { LLM_PROVIDERS } from "./providers"
@@ -24,16 +24,16 @@ export function LlmConnectionsTable() {
   // next open, which remounts it by key.
   const [editing, setEditing] = useState<ApiKey | null>(null)
   // Add mode's providers, taken when the sheet opens: a save stores the picked
-  // one, and it must not drop out of the sheet while it closes.
+  // one, and it must not change under the sheet while it closes.
   const [choices, setChoices] = useState<ApiKey[] | undefined>(undefined)
   const [sheetOpen, setSheetOpen] = useState(false)
-  // By provider, so the sheet follows a key that is replaced while it is open.
-  const [inspecting, setInspecting] = useState<LlmProvider | null>(null)
+  // By name, so the sheet follows a key that is replaced while it is open.
+  const [inspecting, setInspecting] = useState<string | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [removing, setRemoving] = useState<ApiKey | null>(null)
   const [removeOpen, setRemoveOpen] = useState(false)
 
-  const inspected = data?.keys.find((key) => key.provider === inspecting) ?? null
+  const inspected = data?.keys.find((key) => key.name === inspecting) ?? null
   // A key removed while its details are open (say from another tab) closes
   // them for good, rather than leaving them to reopen once it is reconnected.
   if (detailsOpen && data && !inspected?.stored) setDetailsOpen(false)
@@ -65,9 +65,14 @@ export function LlmConnectionsTable() {
     )
   }
 
-  // Only what is connected is listed; the rest is offered by Add connection.
+  // Only what is connected is listed; Add connection offers every provider,
+  // since one can have several connections (two OpenAI-compatible hosts, say).
   const connected = data.keys.filter((key) => key.stored)
   const available = data.keys.filter((key) => !key.stored)
+  const providerChoices = [...new Map(data.keys.map((key) => [key.provider, key] as const)).values()].map(
+    (key) => available.find((card) => card.provider === key.provider) ?? key,
+  )
+  const taken = connected.map((key) => key.name)
   // Not listed, yet reviews do use them, so say so.
   const serverKeys = available.filter((key) => key.serverDefault).map((key) => LLM_PROVIDERS[key.provider].label)
 
@@ -79,12 +84,12 @@ export function LlmConnectionsTable() {
 
   function openAddSheet() {
     setEditing(null)
-    setChoices(available)
+    setChoices(providerChoices)
     setSheetOpen(true)
   }
 
   function openDetails(key: ApiKey) {
-    setInspecting(key.provider)
+    setInspecting(key.name)
     setDetailsOpen(true)
   }
 
@@ -93,7 +98,7 @@ export function LlmConnectionsTable() {
     setRemoveOpen(true)
   }
 
-  const addButton = canManage && available.length > 0 && (
+  const addButton = canManage && (
     <Button size="sm" onClick={openAddSheet}>
       <Plus />
       Add connection
@@ -102,11 +107,12 @@ export function LlmConnectionsTable() {
   const overlays = (
     <>
       <KeySheet
-        // In add mode, by the providers offered: once one is stored the next
-        // open starts from a fresh pick rather than a provider now connected.
-        key={editing?.provider ?? `add:${choices?.map((choice) => choice.provider).join(",")}`}
+        // In add mode, by the names taken: once one is stored the next open
+        // starts from a fresh pick and a free name.
+        key={editing?.name ?? `add:${taken.join(",")}`}
         credential={editing}
         choices={choices}
+        taken={taken}
         open={sheetOpen}
         onOpenChange={setSheetOpen}
       />

@@ -5,7 +5,7 @@ import { BURST_PAUSED_REASON, skipReason, walkthroughEnabled } from "../review/c
 import { loadDashboardConfigs, loadReviewConfig } from "../review/config/load.ts";
 import { loadAgentFiles, type AgentFile } from "../review/context/agentFiles.ts";
 import { customReviewerSchema, type Config } from "../review/config/schema.ts";
-import type { ChangeSet, RejectedFinding, ToolAnnotation } from "../review/core/models.ts";
+import type { ChangeSet, LlmUsage, RejectedFinding, ToolAnnotation } from "../review/core/models.ts";
 import { priceUsage } from "../review/core/pricing/pricing.ts";
 import type { ContextSource } from "../review/context/gather.ts";
 import { cacheKey, cached, forgeCache, type ForgeCache } from "../review/forge/cache.ts";
@@ -15,7 +15,11 @@ import { searchTerms } from "../review/forge/issues.ts";
 import {
   abortableGenerate,
   createGenerate,
+  fallbackEntry,
+  fallbackTargets,
   modelChain,
+  targetKey,
+  targetLabels,
   type ApiKeys,
   type Endpoint,
   type Generate,
@@ -44,14 +48,15 @@ import {
 } from "../services/providers/credentials.ts";
 import { llmCredentialsFor } from "../services/llm.ts";
 import { auditedGenerate, auditedGenerateAgentic, auditedProbe, type AuditContext } from "../services/llmAudit.ts";
-import { guardModels, policyFor, type EffectivePolicy } from "../services/privacyPolicy.ts";
+import { policyFor, type EffectivePolicy } from "../services/privacyPolicy.ts";
 import type { Resolve } from "../lib/hostSafety.ts";
 import { priceOverridesFor } from "../services/modelPrices.ts";
 import { probeModel } from "../services/llmProbe.ts";
 import { withdrawStaleApproval } from "./staleApproval.ts";
-import { prepareCapabilities, type Probe } from "./capabilities.ts";
+import { capabilityTargets, prepareCapabilities, type Probe } from "./capabilities.ts";
 import { CLOSE_CHECK_INTERVAL_MS, watchForClose } from "./closeWatch.ts";
-import { resolveLlm, type LlmCredentials } from "./llmEndpoint.ts";
+import { configuredTargets, resolveRoutes, routeKey, uniqueTargets, type LlmCredentials } from "./llmRoutes.ts";
+import { guardRoutes, routedGenerate, routedGenerateAgentic } from "./llmStack.ts";
 import { pushBurst } from "./burst.ts";
 import { incrementFor } from "./incremental.ts";
 import { holdChangeLock, type HeldLock } from "../lib/changeLock.ts";
@@ -441,14 +446,16 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
   // model is optional: one that cannot be called (no key, the wrong official
   // connection, refused by the privacy policy) is dropped with a warning and
   // the specialists use llm.model, rather than failing every review.
-  const primary = [modelChain(config.llm, "review")[0]];
-  if (walkthrough) primary.push(modelChain(config.llm, "walkthrough")[0]);
-  if (verifies(config)) primary.push(modelChain(config.llm, "verify")[0]);
-  const specialistModel = modelChain(config.llm, "specialist")[0];
-  if (config.review.deep.enabled === true) primary.push(specialistModel);
-  const models = [...new Set(primary)];
+  const primary = [modelChain(config.llm, "review")[0]!];
+  if (walkthrough) primary.push(modelChain(config.llm, "walkthrough")[0]!);
+  if (verifies(config)) primary.push(modelChain(config.llm, "verify")[0]!);
+  const specialistTarget = modelChain(config.llm, "specialist")[0]!;
+  if (config.review.deep.enabled === true) primary.push(specialistTarget);
+  const required = uniqueTargets(primary);
   const optionalSpecialist =
-    config.review.deep.enabled === "auto" && !models.includes(specialistModel) ? specialistModel : undefined;
+    config.review.deep.enabled === "auto" && !required.some((target) => targetKey(target) === targetKey(specialistTarget))
+      ? specialistTarget
+      : undefined;
   const specialistInstead = "the deep review specialists use llm.model";
 
   // Prices are loaded before any model call, so a failed lookup ends the job
@@ -458,49 +465,57 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
     priceOverridesFor(repo.connection.workspaceId),
   ]);
   const {
-    keys,
-    baseUrls,
-    endpoint,
-    fallbackModels: keyed,
+    routes,
+    fallbacks: keyed,
     optional: usableSpecialist,
     warnings: llmWarnings,
-  } = resolveLlm(config, models, credentials, {
+  } = resolveRoutes(config, required, credentials, {
     optional: optionalSpecialist ? [optionalSpecialist] : [],
     optionalLabel: "Specialist model",
     optionalInstead: specialistInstead,
   });
   const warnings = [...loaded.warnings, ...llmWarnings];
 
-  // The privacy policy is checked against every model this run may call before
-  // anything is posted: a refused primary model fails the job with the policy's
-  // reason, a refused fallback is left out as an unkeyed one is. The repository
-  // file can name any model, so this is checked here rather than on save.
+  // The privacy policy is checked against every model this run may call, on
+  // the connection it would reach, before anything is posted: a refused
+  // primary model fails the job with the policy's reason, a refused fallback is
+  // left out as an unkeyed one is. The repository file can name any model, so
+  // this is checked here rather than on save. Each guard fails closed on a
+  // model it never checked, so every target a pass may be routed to is listed,
+  // the specialists' included.
   const policy = await (deps.policyFor ?? policyFor)(repo.connection.workspaceId);
-  // The guard fails closed on a model it never checked, so every model a
-  // pass may be routed to is listed, the specialists' included.
-  const configured = [
-    ...modelChain(config.llm, "review"),
-    ...modelChain(config.llm, "walkthrough"),
-    ...modelChain(config.llm, "verify"),
-    ...modelChain(config.llm, "specialist"),
-  ];
-  const guard = await guardModels(policy, [...models, ...keyed, ...configured], endpoint, baseUrls, deps.resolveHost);
-  const refused = models.find((model) => guard.rejected.has(model));
-  if (refused) throw guard.rejected.get(refused)!;
-  const fallbackModels = keyed.filter((model) => {
-    const violation = guard.rejected.get(model);
-    if (violation) warnings.push(`Fallback model ${model} skipped: ${violation.message}`);
+  const guards = await guardRoutes(
+    policy,
+    [...required, ...keyed, ...configuredTargets(config.llm)],
+    routes,
+    deps.resolveHost,
+  );
+  const refused = required.find((target) => guards.rejected(target));
+  if (refused) throw guards.rejected(refused)!;
+  const fallbackLabels = new Map(
+    fallbackTargets(config.llm).map((target, i, all) => [
+      targetKey(target),
+      targetLabels([{ model: config.llm.model, connection: config.llm.connection }, ...all])[i + 1]!,
+    ]),
+  );
+  const fallbackModels = keyed.filter((target) => {
+    const violation = guards.rejected(target);
+    if (violation) warnings.push(`Fallback model ${fallbackLabels.get(targetKey(target))} skipped: ${violation.message}`);
     return !violation;
   });
   let keepSpecialist = !optionalSpecialist || usableSpecialist.length > 0;
-  const specialistViolation = optionalSpecialist && keepSpecialist ? guard.rejected.get(optionalSpecialist) : undefined;
+  const specialistViolation = optionalSpecialist && keepSpecialist ? guards.rejected(optionalSpecialist) : undefined;
   if (specialistViolation) {
-    warnings.push(`Specialist model ${optionalSpecialist} skipped: ${specialistViolation.message}; ${specialistInstead}`);
+    warnings.push(`Specialist model ${optionalSpecialist!.model} skipped: ${specialistViolation.message}; ${specialistInstead}`);
     keepSpecialist = false;
   }
   const reviewConfig: Config = {
     ...config,
-    llm: { ...config.llm, fallbackModels, ...(keepSpecialist ? {} : { specialistModel: null }) },
+    llm: {
+      ...config.llm,
+      fallbackModels: fallbackModels.map((target) => fallbackEntry(target, config.llm.connection)),
+      ...(keepSpecialist ? {} : { specialistModel: null, specialistConnection: null }),
+    },
   };
   const audit: AuditContext = {
     workspaceId: repo.connection.workspaceId,
@@ -624,27 +639,51 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
   const issues = walkthrough
     ? await walkthroughIssues(forge, changeSet, config, warnings, { repositoryId: repo.id, number: job.number })
     : undefined;
-  // Probed with the fallbacks the policy allows, not every configured one.
-  const capabilities = await prepareCapabilities({
-    workspaceId: repo.connection.workspaceId,
-    config: reviewConfig,
-    keys,
-    endpoint,
-    baseUrls,
-    probe: auditedProbe(deps.probe ?? probeModel, audit, guard),
-    warnings,
-  });
-  const generateOptions: GenerateOptions = { ledger: capabilities.ledger, override: config.llm.capabilities };
-  const generate = auditedGenerate(deps.generateFor(keys, endpoint, baseUrls, generateOptions), guard.target, audit, guard);
-  const generateAgentic =
-    config.review.context === "agentic"
-      ? auditedGenerateAgentic(
-          (deps.generateAgenticFor ?? createGenerateAgentic)(keys, endpoint, baseUrls, generateOptions),
+  // Each connection gets its own capability ledger, Generate and guard, so a
+  // model reachable through two connections is probed, checked and recorded
+  // for the endpoint each call really reaches. Probed with the fallbacks the
+  // policy allows, not every configured one.
+  const probeTargets = capabilityTargets(reviewConfig);
+  const generateOptions: GenerateOptions = { override: config.llm.capabilities };
+  const generates = new Map<string, Generate>();
+  const agenticGenerates = new Map<string, GenerateAgentic>();
+  const persistCapabilities: (() => Promise<void>)[] = [];
+  const capabilityUsage: LlmUsage[] = [];
+  for (const route of routes.values()) {
+    const guard = guards.byRoute.get(route.key)!;
+    const capabilities = await prepareCapabilities({
+      workspaceId: repo.connection.workspaceId,
+      config: reviewConfig,
+      models: probeTargets.filter((target) => routeKey(target) === route.key).map((target) => target.model),
+      keys: route.keys,
+      endpoint: route.endpoint,
+      baseUrls: route.baseUrls,
+      probe: auditedProbe(deps.probe ?? probeModel, audit, guard),
+      warnings,
+    });
+    capabilityUsage.push(...capabilities.usage);
+    persistCapabilities.push(capabilities.persist);
+    const options = { ...generateOptions, ledger: capabilities.ledger };
+    generates.set(
+      route.key,
+      auditedGenerate(deps.generateFor(route.keys, route.endpoint, route.baseUrls, options), guard.target, audit, guard),
+    );
+    if (config.review.context === "agentic") {
+      agenticGenerates.set(
+        route.key,
+        auditedGenerateAgentic(
+          (deps.generateAgenticFor ?? createGenerateAgentic)(route.keys, route.endpoint, route.baseUrls, options),
           guard.target,
           audit,
           guard,
-        )
-      : undefined;
+        ),
+      );
+    }
+  }
+  const primaryRoute = config.llm.connection ?? "";
+  const generate = routedGenerate(generates, primaryRoute);
+  const generateAgentic =
+    config.review.context === "agentic" ? routedGenerateAgentic(agenticGenerates, primaryRoute) : undefined;
   // Files and directory listings at the head sha never change, so they share
   // the config file's cache key shape. Code search results are not fixed by a
   // sha and stay uncached.
@@ -760,9 +799,9 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
   } finally {
     watch.stop();
     // What the calls learned holds whether or not this run is kept.
-    await capabilities.persist();
+    for (const persist of persistCapabilities) await persist();
   }
-  if (capabilities.usage.length) result = { ...result, usage: [...capabilities.usage, ...result.usage] };
+  if (capabilityUsage.length) result = { ...result, usage: [...capabilityUsage, ...result.usage] };
   // Costs are fixed here, at the workspace's prices, before anything renders
   // or stores them.
   result = { ...result, usage: priceUsage(result.usage, priceOverrides) };

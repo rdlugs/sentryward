@@ -4,11 +4,12 @@ import { CREDENTIALS_REJECTED_REASON } from "../src/services/providers/credentia
 import { UnreadableTokenError } from "../src/services/providers/token.ts";
 import { PolicyViolation } from "../src/services/privacyPolicy.ts";
 import { errorKind } from "../src/services/reviewErrors.ts";
-import { resolveLlm, type LlmCredentials } from "../src/worker/llmEndpoint.ts";
+import { modelChain } from "../src/review/llm/providers.ts";
+import { resolveRoutes, type LlmCredentials } from "../src/worker/llmRoutes.ts";
 import { ACCESS_LOST_REASON, DISABLED_REASON, NO_REPOSITORY_REASON } from "../src/worker/queue.ts";
 import { skipReason } from "../src/worker/runJob.ts";
 
-const noCredentials: LlmCredentials = { keys: {}, baseUrls: {}, connections: {} };
+const noCredentials: LlmCredentials = { keys: {}, connections: {} };
 
 function withLlm(llm: Partial<Config["llm"]>): Config {
   return { ...DEFAULT_CONFIG, llm: { ...DEFAULT_CONFIG.llm, ...llm } };
@@ -17,11 +18,11 @@ function withLlm(llm: Partial<Config["llm"]>): Config {
 // The worker's own message for a config, so a rewording there fails here.
 function llmError(config: Config, credentials = noCredentials): string {
   try {
-    resolveLlm(config, [config.llm.model], credentials);
+    resolveRoutes(config, [modelChain(config.llm, "review")[0]!], credentials);
   } catch (err) {
     return (err as Error).message;
   }
-  throw new Error("resolveLlm did not throw");
+  throw new Error("resolveRoutes did not throw");
 }
 
 describe("errorKind", () => {
@@ -33,14 +34,24 @@ describe("errorKind", () => {
   it("points at LLM connections for a missing, removed or mismatched connection", () => {
     const missingKey = llmError(withLlm({ baseUrl: "http://llm.internal", endpointKey: "openai" }));
     const removed = llmError(withLlm({ connection: "openai" }));
-    const mismatch = llmError(withLlm({ connection: "openai" }), {
+    const mismatch = llmError(withLlm({ connection: "openai-org" }), {
       ...noCredentials,
-      connections: { openai: { apiKey: "sk" } },
+      connections: { "openai-org": { provider: "openai", apiKey: "sk" } },
+    });
+    const unreadable = llmError(withLlm({ model: "openai/gpt-5", connection: "openai-org" }), {
+      ...noCredentials,
+      connections: {
+        "openai-org": {
+          provider: "openai",
+          error: "The stored openai-org API key can't be decrypted; re-enter it in Settings > API keys",
+        },
+      },
     });
 
     expect(errorKind("failed", missingKey)).toBe("llm_connection");
     expect(errorKind("failed", removed)).toBe("llm_connection");
     expect(errorKind("failed", mismatch)).toBe("llm_connection");
+    expect(errorKind("failed", unreadable)).toBe("llm_connection");
     // Thrown from services/llm.ts while reading the stored keys.
     expect(
       errorKind("failed", "The stored openai API key can't be decrypted; re-enter it in Settings > API keys"),

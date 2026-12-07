@@ -14,6 +14,7 @@ import {
   isAbort,
   ModelCallError,
   modelChain,
+  targetLabels,
   spentBy,
   type SpentTokens,
 } from "./providers.ts";
@@ -49,13 +50,14 @@ export async function reviewChunkAgentic(
   const failedAttempts: SpentTokens[] = [];
   const schema = reviewOutputSchemaFor(config, options.lensField);
   const system = agenticSystemPrompt(reviewSystemPrompt(config), schema, "code_review");
-  for (const model of models) {
+  for (const { model, connection } of models) {
     // Each model starts its own budget; the searches stay shared.
     const { tools, reads } = agentTools({ ...context, maxToolTokens: config.review.agent.maxToolTokens });
     let response: AgenticResponse<ReviewOutput>;
     try {
       response = await generateAgentic({
         model,
+        connection,
         system,
         prompt: reviewUserPrompt(changeSet, chunk, totalChunks, config, rejected, manifest, focus, agentFiles),
         promptSuffix: reviewLensPrompt(config, lens),
@@ -98,8 +100,9 @@ export async function reviewChunkAgentic(
   // One model without tools is enough for a static review to be worth it: it
   // tries the whole chain again, so a fallback that failed for another reason
   // (a 5xx, say) gets a second chance there.
-  const unsupported = models.filter((_, i) => errors[i] instanceof ToolsUnsupportedError);
+  const labels = targetLabels(models);
+  const unsupported = labels.filter((_, i) => errors[i] instanceof ToolsUnsupportedError);
   if (unsupported.length) throw new ToolsUnsupportedError(unsupported.join(", "), failedAttempts);
   if (errors.length === 1) throw errors[0];
-  throw new ModelCallError(errors.map((err, i) => `${models[i]}: ${errorMessage(err)}`).join(" | "), failedAttempts);
+  throw new ModelCallError(errors.map((err, i) => `${labels[i]}: ${errorMessage(err)}`).join(" | "), failedAttempts);
 }

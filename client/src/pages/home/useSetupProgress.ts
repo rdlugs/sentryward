@@ -44,7 +44,7 @@ export function useSetupProgress() {
 
   const keyList = keys.data?.keys ?? []
   const statuses = useApiKeyStatuses(keyList.filter(isCheckable))
-  const statusesPending = keyList.some((key) => isCheckable(key) && statuses[key.provider] === undefined)
+  const statusesPending = keyList.some((key) => isCheckable(key) && statuses[key.name] === undefined)
 
   const isPending =
     connections.isPending ||
@@ -57,7 +57,7 @@ export function useSetupProgress() {
 
   // A list that failed to load is not evidence that something is missing, so
   // its step counts as done rather than asking for what may already exist.
-  const keyStates = keyList.map((key) => keyState(key, statuses[key.provider]))
+  const keyStates = keyList.map((key) => keyState(key, statuses[key.name]))
   const llm: LlmState =
     keys.isError || keyStates.includes("ok") ? "ok" : keyStates.includes("unreachable") ? "unreachable" : "missing"
   const enabledRepos = (repos.data?.repos ?? []).filter((r) => r.enabled).length

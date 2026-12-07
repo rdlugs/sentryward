@@ -9,14 +9,16 @@ import { setViewportWidth } from "@/test/viewport"
 
 const noKeys = {
   keys: [
-    { provider: "anthropic", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
-    { provider: "openai", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: true },
-    { provider: "google", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
-    { provider: "ollama", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
+    { id: null, name: "anthropic", provider: "anthropic", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
+    { id: null, name: "openai", provider: "openai", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: true },
+    { id: null, name: "google", provider: "google", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
+    { id: null, name: "ollama", provider: "ollama", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
   ],
 }
 
 const storedAnthropic = {
+  id: null,
+  name: "anthropic",
   provider: "anthropic",
   stored: true,
   last4: "1234",
@@ -139,10 +141,7 @@ describe("LLM Connections page", () => {
     expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/status"))).toHaveLength(0)
   })
 
-  it("offers only providers with nothing stored, and no button once all are", async () => {
-    const allStored = {
-      keys: noKeys.keys.map((key) => ({ ...key, stored: true, last4: "1234", updatedAt: "2026-10-01T00:00:00.000Z" })),
-    }
+  it("offers every provider, adding beside a saved connection under a free name", async () => {
     let keys: { keys: object[] } = withAnthropic
     mockApi({
       "GET /api/settings/api-keys": () => jsonResponse(200, keys),
@@ -150,25 +149,77 @@ describe("LLM Connections page", () => {
     })
     renderWithProviders(<App />, { route: "/llm-connections" })
 
-    await addConnection("OpenAI")
-    await userEvent.click(screen.getByRole("combobox", { name: "Provider" }))
+    const sheet = await addConnection("OpenAI")
+    expect(within(sheet).getByLabelText("Name")).toHaveValue("openai")
+    await userEvent.click(within(sheet).getByRole("combobox", { name: "Provider" }))
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Anthropic" + "Adds another connection",
       "OpenAI" + "Replaces the server's key",
       "Google",
       "Ollama",
     ])
-    await userEvent.keyboard("{Escape}")
+    await userEvent.click(screen.getByRole("option", { name: /^Anthropic/ }))
+    expect(within(sheet).getByLabelText("Name")).toHaveValue("anthropic-2")
     await userEvent.keyboard("{Escape}")
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
 
-    keys = allStored
+    // Still offered once every provider has a connection: a provider can have several.
+    keys = { keys: noKeys.keys.map((key) => ({ ...key, stored: true, last4: "1234", updatedAt: "2026-10-01T00:00:00.000Z" })) }
     act(() => {
       focusManager.setFocused(false)
       focusManager.setFocused(true)
     })
     focusManager.setFocused(undefined)
     await waitFor(() => expect(providers()).toHaveLength(4))
-    expect(screen.queryByRole("button", { name: "Add connection" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Add connection" })).toBeInTheDocument()
+  })
+
+  it("adds a second OpenAI connection under its own name", async () => {
+    const storedOpenAi = { ...noKeys.keys[1], stored: true, last4: "5678", updatedAt: "2026-10-01T00:00:00.000Z", serverDefault: false }
+    const proxy = {
+      ...storedOpenAi,
+      id: "c2",
+      name: "proxy",
+      last4: "9999",
+      baseUrl: "https://proxy.example/v1",
+    }
+    let keys: { keys: object[] } = { keys: [noKeys.keys[0], storedOpenAi, ...noKeys.keys.slice(2)] }
+    const fetchSpy = mockApi({
+      "GET /api/settings/api-keys": () => jsonResponse(200, keys),
+      "GET /api/settings/api-keys/openai/status": { status: "active" },
+      "GET /api/settings/api-keys/proxy/status": { status: "active" },
+      "PUT /api/settings/api-keys/proxy": () => {
+        keys = { keys: [...keys.keys, proxy] }
+        return jsonResponse(200, { key: proxy })
+      },
+    })
+    renderWithProviders(<App />, { route: "/llm-connections" })
+
+    const sheet = await addConnection("OpenAI")
+    const name = within(sheet).getByLabelText("Name")
+    expect(name).toHaveValue("openai-2")
+    // The saved connection's name is taken.
+    await userEvent.clear(name)
+    await userEvent.type(name, "openai")
+    await userEvent.type(within(sheet).getByLabelText("OpenAI API key"), "sk-proxy-9999")
+    await userEvent.click(within(sheet).getByRole("button", { name: "Check and save" }))
+    expect(await within(sheet).findByText("That name is already used")).toBeInTheDocument()
+
+    await userEvent.clear(name)
+    await userEvent.type(name, "proxy")
+    await userEvent.click(within(sheet).getByRole("button", { name: "Advanced" }))
+    await userEvent.click(within(sheet).getByRole("switch", { name: "Use custom host" }))
+    await userEvent.type(within(sheet).getByLabelText("API base URL"), "https://proxy.example/v1")
+    await userEvent.click(within(sheet).getByRole("button", { name: "Check and save" }))
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(bodyOf(calls(fetchSpy, "PUT", "/api/settings/api-keys/proxy")[0]![1])).toEqual({
+      provider: "openai",
+      apiKey: "sk-proxy-9999",
+      baseUrl: "https://proxy.example/v1",
+    })
+    expect(await screen.findByRole("row", { name: "proxy (OpenAI)" })).toBeInTheDocument()
+    expect(row("OpenAI")).toBeInTheDocument()
   })
 
   it("offers no Add connection to members", async () => {
@@ -205,12 +256,15 @@ describe("LLM Connections page", () => {
     expect(await within(row("Anthropic")).findByText("Active")).toBeInTheDocument()
     expect(screen.getByText("1 of 4 providers connected")).toBeInTheDocument()
     expect(bodyOf(calls(fetchSpy, "PUT", "/api/settings/api-keys/anthropic")[0]![1])).toEqual({
+      provider: "anthropic",
       apiKey: "sk-ant-secret-1234",
     })
   })
 
   it("adds a keyless Ollama connection with its default Docker host", async () => {
     const ollama = {
+      id: null,
+      name: "ollama",
       provider: "ollama",
       stored: true,
       last4: null,
@@ -233,6 +287,7 @@ describe("LLM Connections page", () => {
 
     await waitFor(() => expect(calls(fetchSpy, "PUT", "/api/settings/api-keys/ollama")).toHaveLength(1))
     expect(bodyOf(calls(fetchSpy, "PUT", "/api/settings/api-keys/ollama")[0]![1])).toEqual({
+      provider: "ollama",
       baseUrl: "http://host.docker.internal:11434/v1",
     })
   })
@@ -254,6 +309,7 @@ describe("LLM Connections page", () => {
 
     await waitFor(() => expect(calls(fetchSpy, "PUT", "/api/settings/api-keys/anthropic")).toHaveLength(1))
     expect(bodyOf(calls(fetchSpy, "PUT", "/api/settings/api-keys/anthropic")[0]![1])).toEqual({
+      provider: "anthropic",
       apiKey: "sk-ant-secret",
       baseUrl: "https://anthropic.example/v1",
     })

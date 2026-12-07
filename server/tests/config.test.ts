@@ -145,11 +145,36 @@ describe("resolveConfig", () => {
     for (const llm of [
       { baseUrl: "https://evil.example" },
       { endpointKey: "openai" },
-      { connection: "openai" },
+      { fallbackModels: [{ model: "openai/gpt-5", baseUrl: "https://evil.example" }] },
     ]) {
       expect(() => resolveConfig({ repoFile: { llm } as never })).toThrow();
       expect(() => resolveConfig({ trigger: { llm } as never })).toThrow();
     }
+  });
+
+  it("lets the repository file name saved connections per model, tracking each one's source", () => {
+    const resolved = resolveConfig({
+      global: { llm: { connection: "anthropic" } },
+      repoFile: {
+        llm: {
+          verifyConnection: "openai-org",
+          fallbackModels: ["anthropic/claude-haiku-5-5", { model: "openai/gpt-5", connection: "openai-org" }],
+        },
+      },
+    });
+    expect(resolved.config.llm).toMatchObject({
+      connection: "anthropic",
+      verifyConnection: "openai-org",
+      walkthroughConnection: null,
+      fallbackModels: ["anthropic/claude-haiku-5-5", { model: "openai/gpt-5", connection: "openai-org" }],
+    });
+    expect(resolved.sources).toMatchObject({
+      "llm.connection": "global",
+      "llm.verifyConnection": "repoFile",
+      "llm.walkthroughConnection": "default",
+      "llm.fallbackModels": "repoFile",
+    });
+    expect(() => resolveConfig({ repoFile: { llm: { connection: "Not A Name" } } as never })).toThrow();
   });
 
   describe("rules", () => {

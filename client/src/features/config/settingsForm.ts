@@ -1,6 +1,11 @@
-import type { ConfigOverride, ConfigSchema, CustomReviewer, EffectiveConfig, Rule } from "./api"
+import type { ConfigOverride, ConfigSchema, CustomReviewer, EffectiveConfig, FallbackEntry, Rule } from "./api"
 
 export const INHERIT = "__inherit"
+// A model's connection when it runs on the primary model's: saved as null
+// for a purpose connection, as a plain model string for a fallback.
+export const PRIMARY = "__primary"
+export const PURPOSE_CONNECTIONS = ["walkthroughConnection", "verifyConnection", "specialistConnection"] as const
+export type PurposeConnection = (typeof PURPOSE_CONNECTIONS)[number]
 
 // Every boolean the form edits, keyed by where it lives in a config.
 export const FLAGS = [
@@ -252,14 +257,20 @@ const RESERVED_REVIEWER_IDS = new Set(["general", "naming", "invariants", "bound
 export interface FormState {
   profile: string
   model: string
-  // One model per row, in order; blank rows are not saved and no rows inherits.
-  fallbackModels: string[]
+  // One model per row, in order, each on PRIMARY or a named connection; rows
+  // without a model are not saved and no rows inherits.
+  fallbackModels: FallbackRow[]
   // "" inherits, which ends at llm.model.
   walkthroughModel: string
   verifyModel: string
   specialistModel: string
-  // INHERIT in a repository, otherwise a saved provider connection.
+  // INHERIT in a repository, otherwise a saved connection's name.
   connection: string
+  // INHERIT (in a repository; the global form treats it as PRIMARY), PRIMARY
+  // or a saved connection's name.
+  walkthroughConnection: string
+  verifyConnection: string
+  specialistConnection: string
   severityFloor: string
   blockOn: string
   // undefined inherits.
@@ -305,6 +316,7 @@ export type FormErrors = Partial<
     | "verifyModel"
     | "specialistModel"
     | "connection"
+    | PurposeConnection
     | "categories"
     | "specialists"
     | "autoOn"
@@ -327,7 +339,24 @@ function lines(text: string, separators: RegExp) {
     .filter(Boolean)
 }
 
-const modelList = (rows: string[]) => rows.map((model) => model.trim()).filter(Boolean)
+export interface FallbackRow {
+  model: string
+  connection: string
+}
+
+const fallbackList = (rows: FallbackRow[]) =>
+  rows.map((row) => ({ ...row, model: row.model.trim() })).filter((row) => row.model)
+const toFallbackEntry = (row: FallbackRow): FallbackEntry =>
+  row.connection === PRIMARY ? row.model : { model: row.model, connection: row.connection }
+
+export function fallbackRows(entries: FallbackEntry[] = []): FallbackRow[] {
+  return entries.map((entry) =>
+    typeof entry === "string" ? { model: entry, connection: PRIMARY } : { model: entry.model, connection: entry.connection },
+  )
+}
+
+const purposeConnection = (value: string | null | undefined) =>
+  value === undefined ? INHERIT : value === null ? PRIMARY : value
 const pathList = (text: string) => lines(text, /\n/)
 const tagList = (tags: string[]) => tags.map((tag) => tag.trim()).filter(Boolean)
 
@@ -494,13 +523,16 @@ export function toForm(settings: ConfigOverride): FormState {
   return {
     profile: settings.profile ?? INHERIT,
     model: settings.llm?.model ?? "",
-    fallbackModels: [...(settings.llm?.fallbackModels ?? [])],
+    fallbackModels: fallbackRows(settings.llm?.fallbackModels),
     walkthroughModel: settings.llm?.walkthroughModel ?? "",
     verifyModel: settings.llm?.verifyModel ?? "",
     specialistModel: settings.llm?.specialistModel ?? "",
     // endpointKey is the provider reference used by the legacy two-field UI.
     // Reading it here converts that configuration on the next save.
     connection: settings.llm?.connection ?? settings.llm?.endpointKey ?? INHERIT,
+    walkthroughConnection: purposeConnection(settings.llm?.walkthroughConnection),
+    verifyConnection: purposeConnection(settings.llm?.verifyConnection),
+    specialistConnection: purposeConnection(settings.llm?.specialistConnection),
     severityFloor: settings.review?.severityFloor ?? INHERIT,
     blockOn: settings.review?.blockOn ?? INHERIT,
     categories: settings.review?.categories,
@@ -546,9 +578,11 @@ export function toSettings(base: ConfigOverride, form: FormState): ConfigOverrid
   const reviewers = form.reviewers.filter((row) => !isBlankReviewer(row)).map(toReviewer)
   setOrDelete(next, "reviewers", reviewers.length ? reviewers : undefined)
 
-  const fallbackModels = modelList(form.fallbackModels)
+  const fallbackModels = fallbackList(form.fallbackModels).map(toFallbackEntry)
+  const purpose = (value: string) => (value === INHERIT ? undefined : value === PRIMARY ? null : value)
   const fields: Record<string, [string, unknown][]> = {
     llm: [
+      ...PURPOSE_CONNECTIONS.map((name): [string, unknown] => [name, purpose(form[name])]),
       ["model", form.model.trim() || undefined],
       ["fallbackModels", fallbackModels.length ? fallbackModels : undefined],
       ["walkthroughModel", form.walkthroughModel.trim() || undefined],
@@ -689,18 +723,17 @@ export function validateForm(
     const model = form[name].trim()
     if (model && !MODEL_PATTERN.test(model)) errors[name] = modelHint
   }
-  const fallbackModels = modelList(form.fallbackModels)
+  const unsaved = (name: string) =>
+    name !== INHERIT && name !== PRIMARY && savedConnections !== undefined && !savedConnections.includes(name)
+  const notSaved = "Select a connection configured in Settings > API keys"
+  const fallbackModels = fallbackList(form.fallbackModels)
   if (fallbackModels.length > MAX_FALLBACK_MODELS) errors.fallbackModels = `At most ${MAX_FALLBACK_MODELS} fallback models`
-  else if (fallbackModels.some((model) => !MODEL_PATTERN.test(model))) errors.fallbackModels = modelHint
+  else if (fallbackModels.some((row) => !MODEL_PATTERN.test(row.model))) errors.fallbackModels = modelHint
+  else if (fallbackModels.some((row) => unsaved(row.connection))) errors.fallbackModels = notSaved
 
   if (connectionRequired && form.connection === INHERIT) errors.connection = "Select an LLM connection"
-  else if (
-    form.connection !== INHERIT &&
-    savedConnections &&
-    !savedConnections.includes(form.connection)
-  ) {
-    errors.connection = "Select a connection configured in Settings > API keys"
-  }
+  else if (unsaved(form.connection)) errors.connection = notSaved
+  for (const name of PURPOSE_CONNECTIONS) if (unsaved(form[name])) errors[name] = notSaved
 
   for (const { name } of LISTS) {
     const entries = tagList(form.lists[name])

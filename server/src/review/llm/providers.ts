@@ -112,6 +112,10 @@ export const TEMPERATURE_WITH_THINKING = "Temperature is not sent while thinking
 
 export interface GenerateRequest<T> {
   model: string;
+  // The saved connection the call goes through (ModelTarget.connection);
+  // absent means the review's primary connection. Only the worker's router
+  // reads it: a single connection's Generate ignores it.
+  connection?: string | null;
   system: string;
   prompt: string;
   // Sent after `prompt`, for what differs between calls that otherwise share
@@ -556,19 +560,61 @@ export function isAbort(err: unknown): boolean {
 // "specialist" is a deep review specialist's pass, recorded as "review".
 export type ModelPurpose = "review" | "walkthrough" | "verify" | "specialist";
 
+// A model and the saved connection it is called through. `connection` is null
+// only for settings saved with the legacy endpoint fields, which have one
+// endpoint for every model.
+export interface ModelTarget {
+  model: string;
+  connection: string | null;
+}
+
+export function targetKey(target: ModelTarget): string {
+  return `${target.connection ?? ""}\u0000${target.model}`;
+}
+
+// The fallbacks, each on its own connection or else the primary one.
+export function fallbackTargets(llm: Pick<Config["llm"], "fallbackModels" | "connection">): ModelTarget[] {
+  return llm.fallbackModels.map((entry) =>
+    typeof entry === "string" ? { model: entry, connection: llm.connection } : entry,
+  );
+}
+
+// A target as config stores a fallback: the plain model when it runs on the
+// primary connection, so a filtered list reads like the one configured.
+export function fallbackEntry(target: ModelTarget, primary: string | null) {
+  return target.connection === primary ? target.model : { model: target.model, connection: target.connection! };
+}
+
 // The models a call tries, in order: the purpose's own model when one is set,
-// otherwise `model`, then the shared fallbacks.
-export function modelChain(llm: Config["llm"], purpose: ModelPurpose): string[] {
-  const own =
+// otherwise `model`, on the purpose's own connection or else the primary one,
+// then the shared fallbacks. The same model on two connections stays twice:
+// trying it through a second endpoint is what rides out the first one's outage.
+export function modelChain(llm: Config["llm"], purpose: ModelPurpose): ModelTarget[] {
+  const [own, ownConnection] =
     purpose === "walkthrough"
-      ? llm.walkthroughModel
+      ? [llm.walkthroughModel, llm.walkthroughConnection]
       : purpose === "verify"
-        ? llm.verifyModel
+        ? [llm.verifyModel, llm.verifyConnection]
         : purpose === "specialist"
-          ? llm.specialistModel
-          : null;
-  const primary = own ?? llm.model;
-  return [...new Set([primary, ...llm.fallbackModels])];
+          ? [llm.specialistModel, llm.specialistConnection]
+          : [null, null];
+  const primary = { model: own ?? llm.model, connection: ownConnection ?? llm.connection };
+  const seen = new Set<string>();
+  return [primary, ...fallbackTargets(llm)].filter((target) => {
+    const key = targetKey(target);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+// How errors name the targets of a chain: by model alone unless the chain
+// spans connections, so a single-connection review reads as it always did.
+export function targetLabels(targets: ModelTarget[]): string[] {
+  const spans = new Set(targets.map((target) => target.connection)).size > 1;
+  return targets.map((target) =>
+    spans && target.connection ? `${target.model} via ${target.connection}` : target.model,
+  );
 }
 
 // Tries the primary model, then each fallback in order. Every model's error is
@@ -577,14 +623,14 @@ export function modelChain(llm: Config["llm"], purpose: ModelPurpose): string[] 
 // fail on the ModelCallError thrown.
 export async function generateWithFallback<T>(
   generate: Generate,
-  models: string[],
-  request: Omit<GenerateRequest<T>, "model">,
+  targets: ModelTarget[],
+  request: Omit<GenerateRequest<T>, "model" | "connection">,
 ): Promise<GenerateResponse<T>> {
   const errors: unknown[] = [];
   const failedAttempts: SpentTokens[] = [];
-  for (const model of models) {
+  for (const { model, connection } of targets) {
     try {
-      const response = await generate({ ...request, model });
+      const response = await generate({ ...request, model, connection });
       const spent = [...failedAttempts, ...(response.failedAttempts ?? [])];
       return spent.length ? { ...response, failedAttempts: spent } : response;
     } catch (err) {
@@ -597,7 +643,8 @@ export async function generateWithFallback<T>(
     }
   }
   if (errors.length === 1) throw errors[0] instanceof Error ? errors[0] : new Error(errorMessage(errors[0]));
-  throw new ModelCallError(errors.map((err, i) => `${models[i]}: ${errorMessage(err)}`).join(" | "), failedAttempts);
+  const labels = targetLabels(targets);
+  throw new ModelCallError(errors.map((err, i) => `${labels[i]}: ${errorMessage(err)}`).join(" | "), failedAttempts);
 }
 
 // Every request made through the result carries the signal, and none starts

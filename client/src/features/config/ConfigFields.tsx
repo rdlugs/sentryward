@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useState, type ComponentProps, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { Link } from "react-router"
 import {
@@ -19,7 +19,7 @@ import {
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import { ChevronRight, Info, MessageSquareOff, PanelRightClose, PanelRightOpen, Plus, RotateCcw, Trash2 } from "lucide-react"
-import { SearchableSelect } from "@/components/SearchableSelect"
+import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect"
 import { SegmentedControl } from "@/components/SegmentedControl"
 import { TagInput } from "@/components/TagInput"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -83,6 +83,7 @@ import {
   EMPTY_RULE,
   FLAGS,
   INHERIT,
+  PRIMARY,
   listPath,
   isApprovalList,
   TRIGGER_LISTS,
@@ -93,11 +94,13 @@ import {
   ruleRowErrors,
   toSettings,
   type ChoiceName,
+  type FallbackRow,
   type FlagName,
   type ListName,
   type FormErrors,
   type FormState,
   type NumberName,
+  type PurposeConnection,
   type RuleRow,
 } from "./settingsForm"
 
@@ -286,8 +289,11 @@ const FLAG_INFO: Record<FlagName, { label: string; description: ReactNode; cost?
   },
 }
 
-function connectionLabel(provider: LlmProviderName | null) {
-  return provider ? LLM_PROVIDERS[provider].label : "not configured"
+// A connection by name: the provider's label for one named after its
+// provider (every connection saved before names existed), else the name.
+function connectionLabel(name: string | null) {
+  if (!name) return "not configured"
+  return name in LLM_PROVIDERS ? LLM_PROVIDERS[name as LlmProviderName].label : name
 }
 
 function configuredConnectionLabel(llm: EffectiveConfig["llm"]) {
@@ -718,7 +724,16 @@ function describe(value: unknown, source: string | undefined) {
   let shown: string
   if (typeof value === "boolean") shown = value ? "on" : "off"
   else if (value === null) shown = AUTO
-  else if (Array.isArray(value)) shown = value.length ? value.join(", ") : "none"
+  else if (Array.isArray(value))
+    shown = value.length
+      ? value
+          .map((item) =>
+            typeof item === "object" && item !== null && "model" in item
+              ? `${String(item.model)} via ${connectionLabel(String((item as { connection: unknown }).connection))}`
+              : String(item),
+          )
+          .join(", ")
+      : "none"
   else if (typeof value === "object" && value !== undefined) shown = Object.keys(value).join(", ") || "none"
   else shown = String(value)
   return `${shown}${source ? ` (from ${SOURCE_LABEL[source] ?? source})` : ""}`
@@ -1265,19 +1280,35 @@ function RulesField(props: {
   )
 }
 
-// Rows are plain strings (blank or repeated while typing), so each gets an id
+// A model picker suggesting what one saved connection offers; each field asks
+// its own connection, and identical lists are fetched once.
+function ConnectionModelCombobox({
+  connection,
+  ...props
+}: Omit<ComponentProps<typeof ModelCombobox>, "suggestions"> & { connection: string | null }) {
+  const models = useLlmModels(connection)
+  const suggestions: ModelSuggestions | undefined = connection
+    ? { models: models.data?.models ?? [], loading: models.isPending, error: models.isError }
+    : undefined
+  return <ModelCombobox {...props} suggestions={suggestions} />
+}
+
+// Rows can be blank or repeated while typing, so each gets an id
 // that follows it through drags; the index would make dnd-kit swap the wrong rows.
 let nextFallbackId = 0
 const fallbackId = () => `fallback-${nextFallbackId++}`
 
 function FallbackModelsField(props: {
-  rows: string[]
-  onChange: (rows: string[]) => void
+  rows: FallbackRow[]
+  onChange: (rows: FallbackRow[]) => void
   emptyHint: string
   effective?: ReactNode
   error?: string
   disabled?: boolean
-  suggestions?: ModelSuggestions
+  // The connection a row runs on (PRIMARY resolved), for its suggestions.
+  connectionOf: (row: FallbackRow) => string | null
+  // The row's connection picker options.
+  connectionOptions: (row: FallbackRow) => SelectOption[]
   warning?: ReactNode
 }) {
   const { rows } = props
@@ -1301,7 +1332,7 @@ function FallbackModelsField(props: {
 
   function add() {
     setIds([...ids, fallbackId()])
-    props.onChange([...rows, ""])
+    props.onChange([...rows, { model: "", connection: PRIMARY }])
   }
 
   function remove(index: number) {
@@ -1320,17 +1351,18 @@ function FallbackModelsField(props: {
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
           <SortableContext items={ids} strategy={verticalListSortingStrategy}>
             <ol aria-label="Fallback model order" className="flex flex-col gap-2">
-              {rows.map((model, index) => (
+              {rows.map((row, index) => (
                 <SortableFallbackRow
                   key={ids[index] ?? index}
                   id={ids[index] ?? String(index)}
                   index={index}
-                  model={model}
-                  onChange={(value) => props.onChange(rows.map((row, i) => (i === index ? value : row)))}
+                  row={row}
+                  onChange={(value) => props.onChange(rows.map((item, i) => (i === index ? value : item)))}
                   onRemove={() => remove(index)}
                   disabled={props.disabled}
                   invalid={Boolean(props.error)}
-                  suggestions={props.suggestions}
+                  connection={props.connectionOf(row)}
+                  connectionOptions={props.connectionOptions(row)}
                 />
               ))}
             </ol>
@@ -1350,7 +1382,8 @@ function FallbackModelsField(props: {
         </Button>
       </div>
       <FieldDescription>
-        Tried in order when the model fails, up to {MAX_FALLBACK_MODELS}. Drag to reorder.
+        Tried in order when the model fails, up to {MAX_FALLBACK_MODELS}, each on its own connection: one on
+        another connection takes over when the primary one is down. Drag to reorder.
         <span className="sr-only"> {props.emptyHint}</span>
       </FieldDescription>
       {props.effective && <FieldDescription className="text-xs">{props.effective}</FieldDescription>}
@@ -1363,12 +1396,13 @@ function FallbackModelsField(props: {
 function SortableFallbackRow(props: {
   id: string
   index: number
-  model: string
-  onChange: (value: string) => void
+  row: FallbackRow
+  onChange: (value: FallbackRow) => void
   onRemove: () => void
   disabled?: boolean
   invalid: boolean
-  suggestions?: ModelSuggestions
+  connection: string | null
+  connectionOptions: SelectOption[]
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
     id: props.id,
@@ -1390,14 +1424,22 @@ function SortableFallbackRow(props: {
           listeners={listeners}
         />
       )}
-      <ModelCombobox
+      <ConnectionModelCombobox
         aria-label={`Fallback model ${n}`}
-        value={props.model}
-        onChange={props.onChange}
+        value={props.row.model}
+        onChange={(model) => props.onChange({ ...props.row, model })}
         placeholder="openai/gpt-5"
         disabled={props.disabled}
         aria-invalid={props.invalid ? true : undefined}
-        suggestions={props.suggestions}
+        connection={props.connection}
+      />
+      <SearchableSelect
+        aria-label={`Fallback model ${n} connection`}
+        value={props.row.connection}
+        onValueChange={(connection) => props.onChange({ ...props.row, connection })}
+        options={props.connectionOptions}
+        disabled={props.disabled}
+        className="w-44 shrink-0"
       />
       <Button
         type="button"
@@ -1610,28 +1652,44 @@ export function ConfigFields(props: {
   function focusPreview(view: PreviewView) {
     setPreviewFocus((last) => ({ view, seq: (last?.seq ?? 0) + 1 }))
   }
-  // The model pickers list what the connection that will run the review
-  // offers: the inherited one while this scope does not pick its own.
-  const modelsProvider =
-    disabled || form.connection === INHERIT
+  // Every model runs on a saved connection, named: the primary one unless the
+  // field picks its own. The pickers list what that connection offers, and an
+  // official API only runs its own provider's models (the worker refuses the
+  // rest), while a custom host may serve any provider's protocol.
+  const savedKeys = (apiKeys.data?.keys ?? []).filter((key) => key.stored)
+  const keyNamed = (name: string | null) => (name ? savedKeys.find((key) => key.name === name) : undefined)
+  // As a review would resolve it: the repository file's, else this scope's,
+  // else the inherited one.
+  const primaryConnection: string | null = fromRepoFile("llm.connection")
+    ? (config?.llm.connection ?? null)
+    : disabled || form.connection === INHERIT
       ? (inherited?.llm.connection ?? null)
-      : (form.connection as LlmProviderName)
-  const llmModels = useLlmModels(modelsProvider)
-  const modelSuggestions: ModelSuggestions | undefined = modelsProvider
-    ? { models: llmModels.data?.models ?? [], loading: llmModels.isPending, error: llmModels.isError }
-    : undefined
-  // An official API only runs its own models (the worker refuses the rest);
-  // a custom host may serve any provider's protocol.
-  const officialProvider =
-    modelsProvider && apiKeys.data?.keys.some((key) => key.provider === modelsProvider && key.stored && !key.baseUrl)
-      ? modelsProvider
-      : null
-  const runsOn = (model: string) => !officialProvider || !model.trim() || model.trim().startsWith(`${officialProvider}/`)
-  const mismatchHint = officialProvider && (
-    <FieldDescription className="text-destructive">
-      The {LLM_PROVIDERS[officialProvider].label} connection can only run {officialProvider}/... models.
-    </FieldDescription>
-  )
+      : form.connection
+  function purposeConnection(name: PurposeConnection): string | null {
+    const own = fromRepoFile(`llm.${name}`)
+      ? config?.llm[name]
+      : disabled || form[name] === INHERIT
+        ? inherited?.llm[name]
+        : form[name] === PRIMARY
+          ? null
+          : form[name]
+    return own ?? primaryConnection
+  }
+  const fallbackConnection = (row: FallbackRow) => (row.connection === PRIMARY ? primaryConnection : row.connection)
+  function runsOn(model: string, connection: string | null) {
+    const key = keyNamed(connection)
+    return !key || Boolean(key.baseUrl) || !model.trim() || model.trim().startsWith(`${key.provider}/`)
+  }
+  function mismatchHint(connection: string | null) {
+    const key = keyNamed(connection)
+    return (
+      key && (
+        <FieldDescription className="text-destructive">
+          The {connectionLabel(key.name)} connection can only run {key.provider}/... models.
+        </FieldDescription>
+      )
+    )
+  }
   type TextKey = "profile" | "model" | "walkthroughModel" | "verifyModel" | "specialistModel" | "severityFloor" | "blockOn" | "ignorePaths" | "instructions"
   const setField = (key: TextKey) => (value: string) => props.onChange({ ...form, [key]: value })
   const setFlag = (name: FlagName) => (value: boolean | undefined) => {
@@ -1728,15 +1786,31 @@ export function ConfigFields(props: {
   // out but keeps its value.
   function purposeModelField(
     name: "walkthroughModel" | "verifyModel" | "specialistModel",
+    connectionName: PurposeConnection,
     label: string,
     purpose: string,
     off?: { setting: string; tab: ConfigTab },
   ) {
     const path = `llm.${name}`
+    const connectionPath = `llm.${connectionName}`
     const sameAsModel = effectiveModel ? `same as model (${effectiveModel})` : "same as model"
     const fallback = inherited?.llm[name] ?? null
     const hint = fallback ? emptyHint(path, fallback) : `Leave empty to use the ${sameAsModel}.`
     const fieldOff = locked(path) || Boolean(off)
+    const connectionOff = locked(connectionPath) || Boolean(off) || apiKeys.isPending
+    const connection = purposeConnection(connectionName)
+    const runs = form[name].trim() || effectiveModel
+    // With neither a model nor a connection of its own, the primary model's
+    // field already says whether it runs.
+    const ownChoice = Boolean(form[name].trim()) || connection !== primaryConnection
+    const connectionEffective =
+      config &&
+      effective(
+        connectionPath,
+        config.llm[connectionName]
+          ? connectionLabel(config.llm[connectionName])
+          : `primary (${connectionLabel(config.llm.connection)})`,
+      )
     return (
       <Field orientation="responsive" data-disabled={fieldOff} data-invalid={errors[name] ? true : undefined}>
         <FieldContent>
@@ -1748,12 +1822,14 @@ export function ConfigFields(props: {
             {purpose}
             <span className="sr-only"> {hint}</span>
           </FieldDescription>
+          {connectionEffective && <FieldDescription className="text-xs">Connection {connectionEffective}</FieldDescription>}
           {off && <OffHint setting={off.setting} tab={off.tab} onTabChange={props.onTabChange} />}
-          {!disabled && !runsOn(form[name]) && mismatchHint}
+          {!disabled && ownChoice && !runsOn(runs, connection) && mismatchHint(connection)}
           {errors[name] && <FieldError>{errors[name]}</FieldError>}
+          {errors[connectionName] && <FieldError>{errors[connectionName]}</FieldError>}
         </FieldContent>
-        <div className="@md/field-group:w-80 @md/field-group:shrink-0">
-          <ModelCombobox
+        <div className="flex flex-col gap-2 @md/field-group:w-80 @md/field-group:shrink-0">
+          <ConnectionModelCombobox
             id={name}
             aria-label={label}
             value={form[name]}
@@ -1761,7 +1837,15 @@ export function ConfigFields(props: {
             placeholder={fallback ?? sameAsModel.replace(/^s/, "S")}
             disabled={fieldOff}
             aria-invalid={errors[name] ? true : undefined}
-            suggestions={modelSuggestions}
+            connection={connection}
+          />
+          <SearchableSelect
+            aria-label={`${label} connection`}
+            value={!isRepo && form[connectionName] === INHERIT ? PRIMARY : form[connectionName]}
+            onValueChange={(value) => props.onChange({ ...form, [connectionName]: value })}
+            options={purposeConnectionOptions(connectionName)}
+            disabled={connectionOff}
+            aria-invalid={errors[connectionName] ? true : undefined}
           />
         </div>
       </Field>
@@ -2125,8 +2209,8 @@ export function ConfigFields(props: {
     </>
   )
 
-  const capabilities = useLlmCapabilities(modelsProvider)
-  const runningKey = apiKeys.data?.keys.find((key) => key.provider === modelsProvider)
+  const capabilities = useLlmCapabilities(primaryConnection)
+  const runningKey = keyNamed(primaryConnection)
   // Each endpoint behind a connection detects on its own, so prefer the one in use.
   const modelCapabilities = (capabilities.data?.capabilities ?? []).filter((item) => item.model === effectiveModel)
   const detected =
@@ -2156,45 +2240,74 @@ export function ConfigFields(props: {
       ? { base: inherited as ConfigOverride, settings: disabled ? {} : toSettings({}, form) }
       : null
 
-  const storedConnections = (apiKeys.data?.keys ?? []).filter((key) => key.stored)
+  const storedConnections = savedKeys
   // Checked live: the picker is where a broken connection should show up.
   const statuses = useApiKeyStatuses(storedConnections.filter(isCheckable))
-  const runningAttention = runningKey && attentionLabel(runningKey, statuses[runningKey.provider])
-  const selectedProvider = form.connection === INHERIT ? null : (form.connection as LlmProviderName)
-  const selectedIsMissing = selectedProvider && !storedConnections.some((key) => key.provider === selectedProvider)
-  const connectionOptions = [
-    ...storedConnections.map((key) => ({
-      value: key.provider,
-      label: LLM_PROVIDERS[key.provider].label,
-      description: key.baseUrl ?? (key.last4 ? `key ending in ${key.last4}` : "saved connection"),
+  const runningAttention = runningKey && attentionLabel(runningKey, statuses[runningKey.name])
+  const savedOptions: SelectOption[] = storedConnections.map((key) => {
+    const where = key.baseUrl ?? (key.last4 ? `key ending in ${key.last4}` : "saved connection")
+    return {
+      value: key.name,
+      label: connectionLabel(key.name),
+      description: key.name === key.provider ? where : `${LLM_PROVIDERS[key.provider].label} · ${where}`,
+      keywords: [key.name, LLM_PROVIDERS[key.provider].label],
       icon: LLM_PROVIDERS[key.provider].icon,
-      badge: attentionLabel(key, statuses[key.provider]) && (
+      badge: attentionLabel(key, statuses[key.name]) && (
         <Badge variant="destructive" className="ml-auto">
-          {attentionLabel(key, statuses[key.provider])}
+          {attentionLabel(key, statuses[key.name])}
         </Badge>
       ),
-    })),
-    ...(selectedIsMissing
-      ? [{
-          value: selectedProvider,
-          label: `${LLM_PROVIDERS[selectedProvider].label} (not configured)`,
-          disabled: true,
-        }]
-      : []),
-  ]
+    }
+  })
+  // A name saved before its connection was removed stays visible, unpickable.
+  const withMissing = (selected: string): SelectOption[] =>
+    selected === INHERIT || selected === PRIMARY || storedConnections.some((key) => key.name === selected)
+      ? savedOptions
+      : [...savedOptions, { value: selected, label: `${connectionLabel(selected)} (not configured)`, disabled: true }]
+  const connectionOptions = withMissing(form.connection)
+  const primaryOption: SelectOption = {
+    value: PRIMARY,
+    label: "Primary connection",
+    description: connectionLabel(primaryConnection),
+  }
+  function purposeConnectionOptions(name: PurposeConnection): SelectOption[] {
+    const inheritedValue = inherited?.llm[name]
+    const inheritOption: SelectOption[] = isRepo
+      ? [
+          {
+            value: INHERIT,
+            label: "Inherit",
+            description:
+              inherited &&
+              inheritedHint(`llm.${name}`, inheritedValue ? connectionLabel(inheritedValue) : "primary connection"),
+          },
+        ]
+      : []
+    return [...inheritOption, primaryOption, ...withMissing(form[name])]
+  }
+  const fallbackConnectionOptions = (row: FallbackRow) => [primaryOption, ...withMissing(row.connection)]
 
   const severities = (schema.data?.severities ?? []).map((s) => ({ value: s, label: s }))
   const profiles = Object.keys(schema.data?.profiles ?? {}).map((p) => ({ value: p, label: p }))
 
   // The fallbacks a review would try: the repository file's, the ones typed
   // here, or the inherited ones when none are.
-  const typedFallbacks = form.fallbackModels.map((model) => model.trim()).filter(Boolean)
-  const effectiveFallbacks =
+  const typedFallbacks = form.fallbackModels
+    .filter((row) => row.model.trim())
+    .map((row) => (row.connection === PRIMARY ? row.model.trim() : { model: row.model.trim(), connection: row.connection }))
+  const effectiveFallbacks = (
     (locked("llm.fallbackModels")
       ? config?.llm.fallbackModels
       : typedFallbacks.length
         ? typedFallbacks
         : inherited?.llm.fallbackModels) ?? []
+  ).map((entry) =>
+    typeof entry === "string" || entry.connection === primaryConnection
+      ? typeof entry === "string"
+        ? entry
+        : entry.model
+      : `${entry.model} via ${connectionLabel(entry.connection)}`,
+  )
   // The server drops temperature while thinking is on, unless the model cannot
   // think. An invalid value stays editable so the error can be fixed.
   const thinkingOn = effectiveThinking !== undefined && effectiveThinking !== "off" && detected?.thinking !== "none"
@@ -2242,7 +2355,7 @@ export function ConfigFields(props: {
               {apiKeys.isError && <p className="text-sm text-destructive">Could not load LLM connections.</p>}
               {runningAttention && (
                 <p className="text-sm text-destructive">
-                  {LLM_PROVIDERS[runningKey.provider].label}: {runningAttention}. Reviews on this connection may fail; check
+                  {connectionLabel(runningKey.name)}: {runningAttention}. Reviews on this connection may fail; check
                   it in{" "}
                   <Link className="underline underline-offset-4" to="/llm-connections">
                     LLM Connections
@@ -2257,20 +2370,20 @@ export function ConfigFields(props: {
                 <FieldLabel htmlFor="model">Model</FieldLabel>
                 <EmptyHint hint={emptyHint("llm.model", inherited?.llm.model)} />
               </LabelRow>
-              <ModelCombobox
+              <ConnectionModelCombobox
                 id="model"
                 value={form.model}
                 onChange={setField("model")}
                 placeholder={inherited?.llm.model ?? config?.llm.model ?? "anthropic/claude-sonnet-5-5"}
                 disabled={locked("llm.model")}
                 aria-invalid={errors.model ? true : undefined}
-                suggestions={modelSuggestions}
+                connection={primaryConnection}
               />
               <FieldDescription>
                 As provider/model.
                 <span className="sr-only"> {emptyHint("llm.model", inherited?.llm.model)}</span>
               </FieldDescription>
-              {!disabled && !runsOn(form.model) && mismatchHint}
+              {!disabled && !runsOn(form.model, primaryConnection) && mismatchHint(primaryConnection)}
               {errors.model && <FieldError>{errors.model}</FieldError>}
             </Field>
           </div>
@@ -2281,25 +2394,32 @@ export function ConfigFields(props: {
             effective={config && effective("llm.fallbackModels", config.llm.fallbackModels)}
             error={errors.fallbackModels}
             disabled={locked("llm.fallbackModels")}
-            suggestions={modelSuggestions}
-            warning={!disabled && !form.fallbackModels.every(runsOn) ? mismatchHint : undefined}
+            connectionOf={fallbackConnection}
+            connectionOptions={fallbackConnectionOptions}
+            warning={(() => {
+              if (disabled) return undefined
+              const row = form.fallbackModels.find((item) => !runsOn(item.model, fallbackConnection(item)))
+              return row && mismatchHint(fallbackConnection(row))
+            })()}
           />
         </Section>
         <FieldSeparator />
         {/* Always visible: collapsing them could hide an override. */}
         <Section
           title="Per-purpose models"
-          description="Optional models for one kind of call. Empty runs it on the primary model."
+          description="Optional models for one kind of call, each on its own connection if needed. Empty runs it on the primary model and connection."
         >
           <ToggleList>
             {purposeModelField(
               "walkthroughModel",
+              "walkthroughConnection",
               "PR summary model",
               "Writes the PR summary.",
               walkthroughKnownOff ? { setting: "PR summary", tab: "display" } : undefined,
             )}
             {purposeModelField(
               "verifyModel",
+              "verifyConnection",
               "Verification model",
               "Re-checks findings before they are reported.",
               verifyOn ? undefined : { setting: "Verify findings", tab: "findings" },
@@ -2315,7 +2435,12 @@ export function ConfigFields(props: {
               </div>
             </Nested>
             {/* Never greyed out: a single review can ask for deep review while it is off. */}
-            {purposeModelField("specialistModel", "Deep review specialist model", "Runs the deep review specialist passes.")}
+            {purposeModelField(
+              "specialistModel",
+              "specialistConnection",
+              "Deep review specialist model",
+              "Runs the deep review specialist passes.",
+            )}
           </ToggleList>
         </Section>
         <FieldSeparator />
@@ -2995,7 +3120,7 @@ export function ConfigFields(props: {
       grid: "@6xl:grid-cols-[minmax(0,1fr)_22rem]",
       node: (
         <LlmRunSummary
-          provider={modelsProvider}
+          connection={runningKey ? { name: runningKey.name, provider: runningKey.provider } : null}
           attention={runningAttention || undefined}
           model={effectiveModel}
           fallbacks={effectiveFallbacks}
@@ -3005,7 +3130,7 @@ export function ConfigFields(props: {
           autoBudget={autoBudget}
           typedBudget={budgetValue !== undefined && Number.isFinite(budgetValue) ? budgetValue : undefined}
           capability={detected}
-          capabilityLoading={capabilities.isPending && Boolean(modelsProvider)}
+          capabilityLoading={capabilities.isPending && Boolean(primaryConnection)}
         />
       ),
     },

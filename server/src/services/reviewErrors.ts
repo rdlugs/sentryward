@@ -18,9 +18,9 @@ export type ReviewErrorKind =
 
 const LLM_CONNECTION = [
   /^No API key for /,
-  /^The stored \w+ API key can't be decrypted/,
-  /^The selected \w+ LLM connection no longer exists/,
-  /^The \w+ LLM connection uses its official API and cannot run model /,
+  /^The stored [\w-]+ API key can't be decrypted/,
+  /^The selected [\w-]+ LLM connection no longer exists/,
+  /^The [\w-]+ LLM connection uses its official API and cannot run model /,
 ];
 const LLM_CONFIG = /^No LLM connection selected/;
 const FORGE_TOKEN = /^The stored \w+ token can't be decrypted/;

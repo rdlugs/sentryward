@@ -18,9 +18,31 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   dismiss them with one note, via the new `POST /api/backlog/bulk`. Both
   endpoints take up to 100 ids and change nothing if any id is not the
   workspace's.
+- A connection per model on the LLM tab (#339). The primary model, each
+  fallback, and the PR summary, verification and deep review specialist
+  models each get a connection picker that starts on the primary connection.
+  Model suggestions, capability hints and the "can only run" warning come
+  from each model's own connection, and the worker sends each model call to
+  it, so a fallback on another connection takes over when the primary one
+  fails. An unknown or unusable connection fails a required model and skips a
+  fallback or the deep review specialist with a warning.
+- Named LLM connections: a workspace can store several connections of one
+  provider (two OpenAI-compatible hosts, say), told apart by a lowercase name
+  that is unique per workspace and fixed once created. Existing connections
+  are named after their provider, so saved settings keep working.
+- `.sentryward.yaml` and repository settings can name a saved connection per
+  model: `llm.connection`, `walkthrough_connection`, `verify_connection`,
+  `specialist_connection`, and `{ model, connection }` entries in
+  `fallback_models`. The configuration preview warns about a name the
+  workspace does not have.
 
 ### Changed
 
+- The LLM connection API is keyed by connection name:
+  `/api/settings/api-keys/:name` (paths named after a provider keep working
+  for connections saved before names), `PUT` takes an optional `provider` to
+  create a connection under another name, each listed connection carries `id`
+  and `name`, and `PUT /api/settings/api-keys/order` takes `{ names }`.
 - The LLM Config tab is regrouped and trimmed. Primary model (connection,
   model and fallbacks), Per-purpose models (one row each, with Verification
   thinking under the Verification model), Model calls (thinking beside max

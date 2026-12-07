@@ -46,7 +46,7 @@ export function GlobalConfigForm(props: {
   const errors = validateForm(
     form,
     true,
-    apiKeys.data?.keys.filter((key) => key.stored).map((key) => key.provider),
+    apiKeys.data?.keys.filter((key) => key.stored).map((key) => key.name),
     patternErrors,
   )
   const valid = Object.keys(errors).length === 0
@@ -59,7 +59,7 @@ export function GlobalConfigForm(props: {
   const resetSettings: ConfigOverride =
     form.connection === INHERIT
       ? {}
-      : { llm: { connection: form.connection as "anthropic" | "openai" | "google" | "ollama" } }
+      : { llm: { connection: form.connection } }
   const canReset = JSON.stringify(global.settings) !== JSON.stringify(resetSettings)
   // A reset still has to save a connection, so it keeps the selected one and
   // needs one to keep.

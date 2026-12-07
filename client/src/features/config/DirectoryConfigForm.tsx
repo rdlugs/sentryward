@@ -176,7 +176,7 @@ export function DirectoryConfigForm(props: {
   const errors = validateForm(
     form,
     false,
-    apiKeys.data?.keys.filter((key) => key.stored).map((key) => key.provider),
+    apiKeys.data?.keys.filter((key) => key.stored).map((key) => key.name),
     patternErrors,
     inherited?.config.rules,
     "repoSettings",

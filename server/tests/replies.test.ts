@@ -92,7 +92,7 @@ function deps(answers: Parameters<typeof fakeModel>[0] = {}, settings?: unknown)
   const runDeps: RunReplyDeps = {
     adapterFor: () => forge,
     generateFor: () => model.generate,
-    credentialsFor: async () => ({ keys: { anthropic: "k" }, baseUrls: {}, connections: { anthropic: { apiKey: "k" } } }),
+    credentialsFor: async () => ({ keys: { anthropic: "k" }, connections: { anthropic: { provider: "anthropic" as const, apiKey: "k" } } }),
   };
   return { runDeps, posted, reads, model };
 }

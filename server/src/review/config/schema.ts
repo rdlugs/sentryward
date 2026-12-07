@@ -10,9 +10,10 @@ export type ProfileName = z.infer<typeof profileNameSchema>;
 // Field shapes are declared once, without defaults: the full schema validates a
 // merged config, and the override schema validates one layer of it. Defaults
 // live in DEFAULT_CONFIG so a layer never fills in fields it did not set.
-// There is deliberately no API key or token here. Endpoints exist only in the
-// dashboard layers (see dashboardOverrideSchema): a repository file must never
-// be able to point Sentryward's credentials somewhere else.
+// There is deliberately no API key or token here. Endpoints and keys exist
+// only as connections saved in the dashboard: a repository file may name one
+// of the workspace's connections for a model, but never define one, so it can
+// never point Sentryward's credentials somewhere else.
 // The model id may itself contain slashes and parentheses, as router ids such
 // as "openai/cx/gpt-5.6-sol(medium)" do; the provider is what precedes the first slash.
 const modelString = z
@@ -24,9 +25,25 @@ const modelString = z
 export const THINKING_LEVELS = ["off", "low", "medium", "high"] as const;
 const thinkingLevel = z.enum(THINKING_LEVELS);
 
+// A saved LLM connection's name (llm_credentials.name). Connections saved
+// before names existed are named after their provider, so "openai" is both a
+// provider and the name of a workspace's first OpenAI connection.
+export const CONNECTION_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export const connectionNameSchema = z
+  .string()
+  .regex(CONNECTION_NAME_PATTERN, "Use up to 40 lowercase letters, digits and hyphens");
+
+// A fallback runs on the primary connection unless it names its own, so a
+// fallback can sit on another endpoint and take over when the primary's fails.
+export const fallbackEntrySchema = z.union([
+  modelString,
+  z.strictObject({ model: modelString, connection: connectionNameSchema }),
+]);
+export type FallbackEntry = z.infer<typeof fallbackEntrySchema>;
+
 const llmShape = {
   model: modelString,
-  fallbackModels: z.array(modelString).max(3),
+  fallbackModels: z.array(fallbackEntrySchema).max(3),
   // Per-purpose models; null uses `model`. The fallbacks are shared, so a
   // cheaper walkthrough or stronger verifier still has somewhere to go.
   walkthroughModel: modelString.nullable(),
@@ -43,11 +60,21 @@ const llmShape = {
   thinking: thinkingLevel,
   // For verification; null uses `thinking`.
   verifyThinking: thinkingLevel.nullable(),
+  // The saved connection the primary model runs on. Only a name: what it
+  // points at is read from the workspace when the review runs, and a name the
+  // workspace has no connection for fails the models that use it. Null only
+  // before one was chosen (or in settings saved with the legacy endpoint
+  // fields); the global config requires one on save.
+  connection: connectionNameSchema.nullable(),
+  // Per-purpose connections; null uses `connection`.
+  walkthroughConnection: connectionNameSchema.nullable(),
+  verifyConnection: connectionNameSchema.nullable(),
+  specialistConnection: connectionNameSchema.nullable(),
 };
 
-// What the selected connection's models support, when the user knows better
-// than detection does. "auto" uses what probes and earlier calls recorded
-// (llm/capabilities.ts). Dashboard only: a repository file must not change how
+// What the configured connections' models support, when the user knows better
+// than detection does; it applies to every connection a review uses. "auto"
+// uses what probes and earlier calls recorded (llm/capabilities.ts). Dashboard only: a repository file must not change how
 // credentials and endpoints are used.
 export const THINKING_SUPPORT_SETTINGS = ["auto", "options", "model", "none"] as const;
 const capabilitiesShape = {
@@ -60,9 +87,6 @@ const capabilitiesShape = {
 // Settable only from the dashboard, never from a repository file or a trigger.
 const dashboardLlmShape = {
   ...llmShape,
-  // A live reference to one of the owner's saved provider connections. The
-  // worker resolves its current key and host when the review runs.
-  connection: z.enum(["anthropic", "openai", "google", "ollama"]).nullable(),
   // Legacy endpoint fields remain readable so settings saved by an older
   // release keep working until the dashboard writes the new connection field.
   // One endpoint, such as a 9router proxy, for every model call; null means
@@ -567,8 +591,9 @@ export const configOverrideSchema = z
 export type ConfigOverride = z.infer<typeof configOverrideSchema>;
 
 // The global config and repository settings, saved by the repository owner in
-// the dashboard. Only these layers may set endpoints; the repository file and
-// triggers use configOverrideSchema, which rejects them as unknown settings.
+// the dashboard. Only these layers may set legacy endpoints and capability
+// overrides; the repository file and triggers use configOverrideSchema, which
+// rejects them as unknown settings.
 export const dashboardOverrideSchema = configOverrideSchema.extend({
   llm: z
     .strictObject({ ...dashboardLlmShape, capabilities: z.strictObject(capabilitiesShape).partial() })
@@ -650,6 +675,9 @@ export const DEFAULT_CONFIG: Config = {
     thinking: "off",
     verifyThinking: null,
     connection: null,
+    walkthroughConnection: null,
+    verifyConnection: null,
+    specialistConnection: null,
     baseUrl: null,
     endpointKey: null,
     capabilities: { thinking: "auto", tools: "auto" },

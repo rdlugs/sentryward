@@ -54,7 +54,7 @@ const usage = { period: "30d", totals: { reviews: 40, calls: 80, unpricedCalls: 
 
 const fail = () => jsonResponse(500, { message: "Internal Server Error" })
 
-const apiKey = { provider: "anthropic", stored: true, last4: "abcd", undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false, blocked: false }
+const apiKey = { id: null, name: "anthropic", provider: "anthropic", stored: true, last4: "abcd", undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false, blocked: false }
 
 // Defaults to a fully set up account with automatic reviews on.
 function stubHome({

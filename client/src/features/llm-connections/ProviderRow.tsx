@@ -11,7 +11,7 @@ import {
 import { formatDate, timeAgo } from "@/lib/time"
 import { cn } from "@/lib/utils"
 import type { ApiKey } from "./api"
-import { keyText } from "./format"
+import { connectionLabel, keyText } from "./format"
 import type { ProviderState } from "./providerState"
 import { LLM_PROVIDERS } from "./providers"
 
@@ -23,7 +23,7 @@ export function ProviderCell({ apiKey }: { apiKey: ApiKey }) {
         <provider.icon className="size-4" aria-hidden />
       </span>
       <div className="min-w-0">
-        <p className="truncate font-medium">{provider.label}</p>
+        <p className="truncate font-medium">{connectionLabel(apiKey, provider.label)}</p>
         <p className="truncate text-xs text-muted-foreground" title={apiKey.baseUrl ?? undefined}>
           <span className="font-mono">{keyText(apiKey)}</span> · <span>{apiKey.baseUrl ?? "Official API"}</span>
         </p>
@@ -64,7 +64,7 @@ function ProviderMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${LLM_PROVIDERS[apiKey.provider].label}`}>
+        <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${connectionLabel(apiKey, LLM_PROVIDERS[apiKey.provider].label)}`}>
           <MoreHorizontal />
         </Button>
       </DropdownMenuTrigger>

@@ -55,6 +55,7 @@ export function SearchableSelect({
   disabled,
   className,
   "aria-invalid": ariaInvalid,
+  "aria-label": ariaLabel,
 }: {
   id?: string
   value: string | undefined
@@ -67,6 +68,8 @@ export function SearchableSelect({
   disabled?: boolean
   className?: string
   "aria-invalid"?: boolean
+  // For a select with no visible label of its own (one per list row, say).
+  "aria-label"?: string
 }) {
   const [open, setOpen] = useState(false)
   const groups = (isGrouped(options) ? options : [{ options }]).filter((group) => group.options.length > 0)
@@ -84,6 +87,7 @@ export function SearchableSelect({
           role="combobox"
           aria-expanded={open}
           aria-invalid={ariaInvalid}
+          aria-label={ariaLabel}
           disabled={disabled}
           data-placeholder={selected ? undefined : ""}
           className={cn(

@@ -33,14 +33,14 @@ settingsRouter.delete("/avatar", removeAvatar);
 // LLM keys belong to the workspace; profile, password and account to the user.
 settingsRouter.use("/api-keys", requireWorkspace);
 settingsRouter.get("/api-keys", listApiKeys);
-settingsRouter.get("/api-keys/:provider/status", apiKeyStatus);
-settingsRouter.get("/api-keys/:provider/models", apiKeyModels);
-settingsRouter.get("/api-keys/:provider/capabilities", apiKeyCapabilities);
-settingsRouter.post("/api-keys/:provider/test", testApiKeyModel);
-// Before /:provider, which would otherwise take "order" for a provider name.
+settingsRouter.get("/api-keys/:name/status", apiKeyStatus);
+settingsRouter.get("/api-keys/:name/models", apiKeyModels);
+settingsRouter.get("/api-keys/:name/capabilities", apiKeyCapabilities);
+settingsRouter.post("/api-keys/:name/test", testApiKeyModel);
+// Before /:name, which would otherwise take "order" for a connection name.
 settingsRouter.put("/api-keys/order", requireWorkspaceRole("admin"), reorderApiKeys);
-settingsRouter.put("/api-keys/:provider", requireWorkspaceRole("admin"), saveApiKey);
-settingsRouter.delete("/api-keys/:provider", requireWorkspaceRole("admin"), deleteApiKey);
+settingsRouter.put("/api-keys/:name", requireWorkspaceRole("admin"), saveApiKey);
+settingsRouter.delete("/api-keys/:name", requireWorkspaceRole("admin"), deleteApiKey);
 // Prices belong to the workspace too: what its reviews' costs are worked out at.
 settingsRouter.use("/model-prices", requireWorkspace);
 settingsRouter.get("/model-prices", getModelPrices);

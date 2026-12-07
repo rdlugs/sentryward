@@ -4,15 +4,15 @@ import { prisma } from "../lib/prisma.ts";
 import { loadReviewConfig } from "../review/config/load.ts";
 import { REPLY_MARKER } from "../review/core/markers.ts";
 import { reviewResultSchema } from "../review/core/models.ts";
-import { abortableGenerate, createGenerate, modelChain, type ApiKeys, type Endpoint, type Generate, type ProviderBaseUrls } from "../review/llm/providers.ts";
+import { abortableGenerate, createGenerate, type ApiKeys, type Endpoint, type Generate, type ProviderBaseUrls } from "../review/llm/providers.ts";
 import { answerThreadQuestion } from "../review/llm/threadAnswer.ts";
 import { BRAND_FOOTER } from "../review/render/markdown.ts";
 import { adapterForConnection, type Forge } from "../services/forge.ts";
 import { llmCredentialsFor } from "../services/llm.ts";
-import { auditedGenerate } from "../services/llmAudit.ts";
-import { guardModels, policyFor, type EffectivePolicy } from "../services/privacyPolicy.ts";
+import { policyFor, type EffectivePolicy } from "../services/privacyPolicy.ts";
 import type { Resolve } from "../lib/hostSafety.ts";
-import { resolveLlm, type LlmCredentials } from "./llmEndpoint.ts";
+import type { LlmCredentials } from "./llmRoutes.ts";
+import { reviewChainStack } from "./llmStack.ts";
 import { finishReply } from "./replyQueue.ts";
 
 // Lines of the file shown around a finding when answering a question about it.
@@ -144,25 +144,21 @@ export async function runReply(
     if (!result || !detail) {
       text = "The details of this finding are no longer available, so I cannot answer about it.";
     } else {
-      const model = modelChain(config.llm, "review")[0]!;
       const credentials = await deps.credentialsFor(repo.connection.workspaceId);
-      const llm = resolveLlm(config, [model], credentials);
       const policy = await (deps.policyFor ?? policyFor)(repo.connection.workspaceId);
-      const guard = await guardModels(policy, [model, ...llm.fallbackModels], llm.endpoint, llm.baseUrls, deps.resolveHost);
-      const refused = guard.rejected.get(model);
-      if (refused) {
+      const stack = await reviewChainStack(config, credentials, policy, deps.resolveHost);
+      if ("blocked" in stack) {
         text = POLICY_BLOCKED_ANSWER;
-        error = refused.message;
+        error = stack.blocked.message;
       } else {
-        const fallbackModels = llm.fallbackModels.filter((fallback) => !guard.rejected.has(fallback));
-        const base = auditedGenerate(deps.generateFor(llm.keys, llm.endpoint, llm.baseUrls), guard.target, {
+        const base = stack.generate((route) => deps.generateFor(route.keys, route.endpoint, route.baseUrls), {
           workspaceId: repo.connection.workspaceId,
           workspaceName: repo.connection.workspace.name,
           repositoryId: repo.id,
           repository: `${repo.host}/${repo.fullPath}`,
           changeNumber: reply.number,
           replyId: reply.id,
-        }, guard);
+        });
         const generate = signal ? abortableGenerate(base, signal) : base;
         // At the head the finding was raised on: its lines number that revision,
         // and the change may have moved on since.
@@ -170,7 +166,7 @@ export async function runReply(
         text = await answerThreadQuestion(
           generate,
           { finding: detail, code: codeAround(content, detail.startLine, detail.endLine), reply: reply.body },
-          { ...config, llm: { ...config.llm, fallbackModels } },
+          stack.config,
         );
         if (!text) text = "I could not produce an answer to this.";
       }

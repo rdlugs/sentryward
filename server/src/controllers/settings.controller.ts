@@ -60,14 +60,21 @@ async function requirePassword(userId: string, password: string | undefined, fie
   return user;
 }
 
+interface StoredCredential {
+  id: string;
+  name: string;
+  provider: string;
+  encryptedKey: string | null;
+  baseUrl: string | null;
+  updatedAt: Date;
+}
+
 // Only the last four characters ever leave the server, so the user can tell keys apart.
 // A key written under another ENCRYPTION_KEY is still listed, flagged, so it
-// can be replaced or removed rather than failing the whole list.
-function publicKey(
-  provider: ProviderName,
-  stored?: { encryptedKey: string | null; baseUrl: string | null; updatedAt: Date },
-  blocked = false,
-) {
+// can be replaced or removed rather than failing the whole list. A provider
+// with no saved connection is listed too (unsaved, named after the provider),
+// so its card can say whether the server has a key for it.
+function publicKey(provider: ProviderName, stored?: StoredCredential, blocked = false) {
   let last4: string | null = null;
   let undecryptable = false;
   if (stored?.encryptedKey) {
@@ -79,6 +86,8 @@ function publicKey(
     }
   }
   return {
+    id: stored?.id ?? null,
+    name: stored?.name ?? provider,
     provider,
     stored: Boolean(stored),
     last4,
@@ -154,54 +163,65 @@ async function assertAllowed(workspaceId: string, target: LlmTarget, field: "bas
   if (violation) throw new HttpError(400, "Validation failed", { [field]: [violation.message] });
 }
 
-// The saved order first; providers it does not name (none saved yet, or one
-// added since) follow in their default order, and names no longer supported
-// are skipped, so a changed provider list never hides a card.
-function orderProviders(saved: string[]): ProviderName[] {
-  const rank = (provider: ProviderName) => {
-    const index = saved.indexOf(provider);
-    return index === -1 ? saved.length + PROVIDERS.indexOf(provider) : index;
+// The saved order first; connections it does not name (none saved yet, or
+// one added since) follow, saved ones in the order they were created, then a
+// card for each provider without one in the default provider order.
+function orderConnections<T extends { name: string; stored: boolean }>(saved: string[], cards: T[]): T[] {
+  const rank = (card: T, i: number) => {
+    const index = saved.indexOf(card.name);
+    return index === -1 ? saved.length + (card.stored ? 0 : cards.length) + i : index;
   };
-  return [...PROVIDERS].sort((a, b) => rank(a) - rank(b));
+  return cards
+    .map((card, i) => ({ card, rank: rank(card, i) }))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ card }) => card);
+}
+
+const NOT_FOUND = "No connection with that name";
+
+async function loadCredential(workspaceId: string, name: string) {
+  const credential = await prisma.llmCredential.findUnique({ where: { workspaceId_name: { workspaceId, name } } });
+  if (!credential || !PROVIDERS.includes(credential.provider as ProviderName)) throw new HttpError(404, NOT_FOUND);
+  return { ...credential, provider: credential.provider as ProviderName };
 }
 
 export async function listApiKeys(req: Request, res: Response) {
   const [stored, workspace] = await Promise.all([
-    prisma.llmCredential.findMany({ where: { workspaceId: req.workspaceId } }),
-    prisma.workspace.findUniqueOrThrow({ where: { id: req.workspaceId }, select: { llmProviderOrder: true } }),
+    prisma.llmCredential.findMany({ where: { workspaceId: req.workspaceId }, orderBy: { createdAt: "asc" } }),
+    prisma.workspace.findUniqueOrThrow({ where: { id: req.workspaceId }, select: { llmConnectionOrder: true } }),
   ]);
-  const byProvider = new Map(stored.map((credential) => [credential.provider, credential]));
+  const saved = stored.filter((credential) => PROVIDERS.includes(credential.provider as ProviderName));
+  const unsaved = PROVIDERS.filter((provider) => !saved.some((credential) => credential.provider === provider));
   // The policy refuses a provider or host whichever key would be used, so a
   // server-wide key is checked too: it has no status request to report it.
   const policy = await policyFor(req.workspaceId!);
+  const cards = [
+    ...saved.map((credential) => ({ provider: credential.provider as ProviderName, credential })),
+    ...unsaved.map((provider) => ({ provider, credential: undefined })),
+  ];
   const keys = await Promise.all(
-    orderProviders(workspace.llmProviderOrder).map(async (provider) => {
-      const credential = byProvider.get(provider);
+    cards.map(async ({ provider, credential }) => {
       const violation = await checkModel(policy, connectionTarget(provider, credential?.baseUrl));
       return publicKey(provider, credential, Boolean(violation));
     }),
   );
-  res.json({ keys });
+  res.json({ keys: orderConnections(workspace.llmConnectionOrder, keys) });
 }
 
 // One list on the workspace row, so a single write needs none of the row
 // locking the forge reorders take.
 export async function reorderApiKeys(req: Request, res: Response) {
-  const { providers } = reorderApiKeysSchema.parse(req.body);
-  await prisma.workspace.update({ where: { id: req.workspaceId }, data: { llmProviderOrder: providers } });
+  const { names } = reorderApiKeysSchema.parse(req.body);
+  await prisma.workspace.update({ where: { id: req.workspaceId }, data: { llmConnectionOrder: names } });
   res.status(204).end();
 }
 
 // The stored secret stays server-side while the provider confirms whether it
 // still accepts the credential. Provider outages are distinct from rejection.
 export async function apiKeyStatus(req: Request, res: Response) {
-  const { provider } = apiKeyParamsSchema.parse(req.params);
-  const credential = await prisma.llmCredential.findUnique({
-    where: { workspaceId_provider: { workspaceId: req.workspaceId!, provider } },
-  });
-  if (!credential) {
-    throw new HttpError(404, "No key stored for this provider");
-  }
+  const { name } = apiKeyParamsSchema.parse(req.params);
+  const credential = await loadCredential(req.workspaceId!, name);
+  const { provider } = credential;
 
   // A connection the policy now refuses is not called to find out more.
   const violation = await policyRefusal(req.workspaceId!, connectionTarget(provider, credential.baseUrl));
@@ -223,13 +243,9 @@ export async function apiKeyStatus(req: Request, res: Response) {
 // Feeds the model picker; a host that rejects the key or is down answers with
 // the same 400 as saving, and the picker falls back to free text.
 export async function apiKeyModels(req: Request, res: Response) {
-  const { provider } = apiKeyParamsSchema.parse(req.params);
-  const credential = await prisma.llmCredential.findUnique({
-    where: { workspaceId_provider: { workspaceId: req.workspaceId!, provider } },
-  });
-  if (!credential) {
-    throw new HttpError(404, "No key stored for this provider");
-  }
+  const { name } = apiKeyParamsSchema.parse(req.params);
+  const credential = await loadCredential(req.workspaceId!, name);
+  const { provider } = credential;
 
   await assertAllowed(req.workspaceId!, connectionTarget(provider, credential.baseUrl), "baseUrl");
   const models = await listLlmModels(provider, storedApiKey(credential), credential.baseUrl ?? undefined);
@@ -239,14 +255,10 @@ export async function apiKeyModels(req: Request, res: Response) {
 // Runs one minimal generation with the stored credential; the outcome, failed
 // or not, is the answer, so provider errors come back as a 200 result.
 export async function testApiKeyModel(req: Request, res: Response) {
-  const { provider } = apiKeyParamsSchema.parse(req.params);
+  const { name } = apiKeyParamsSchema.parse(req.params);
   const { model } = testModelSchema.parse(req.body);
-  const credential = await prisma.llmCredential.findUnique({
-    where: { workspaceId_provider: { workspaceId: req.workspaceId!, provider } },
-  });
-  if (!credential) {
-    throw new HttpError(404, "No key stored for this provider");
-  }
+  const credential = await loadCredential(req.workspaceId!, name);
+  const { provider } = credential;
 
   let modelProvider: ProviderName;
   try {
@@ -297,20 +309,40 @@ export async function testApiKeyModel(req: Request, res: Response) {
   });
 }
 
-// What probes and reviews found this connection's models support, including
-// for a provider keyed only from the server environment.
+// What probes and reviews found this connection's models support. A
+// provider id with no connection saved under it reads that provider's
+// official API, so a provider keyed only from the server environment has
+// results too.
 export async function apiKeyCapabilities(req: Request, res: Response) {
-  const { provider } = apiKeyParamsSchema.parse(req.params);
+  const { name } = apiKeyParamsSchema.parse(req.params);
   const credential = await prisma.llmCredential.findUnique({
-    where: { workspaceId_provider: { workspaceId: req.workspaceId!, provider } },
-    select: { baseUrl: true },
+    where: { workspaceId_name: { workspaceId: req.workspaceId!, name } },
+    select: { provider: true, baseUrl: true },
   });
-  res.json({ capabilities: await listCapabilities(req.workspaceId!, provider, credential?.baseUrl) });
+  const provider = credential?.provider ?? name;
+  if (!PROVIDERS.includes(provider as ProviderName)) throw new HttpError(404, NOT_FOUND);
+  res.json({ capabilities: await listCapabilities(req.workspaceId!, provider as ProviderName, credential?.baseUrl) });
 }
 
 export async function saveApiKey(req: Request, res: Response) {
-  const { provider } = apiKeyParamsSchema.parse(req.params);
+  const { name } = apiKeyParamsSchema.parse(req.params);
   const input = saveApiKeySchema.parse(req.body);
+  const workspaceId = req.workspaceId!;
+  // "order" is the reorder route's path segment, so no connection can use it.
+  if (name === "order") throw new HttpError(400, "Validation failed", { name: ["That name is reserved"] });
+  const previous = await prisma.llmCredential.findUnique({
+    where: { workspaceId_name: { workspaceId, name } },
+    select: { provider: true, baseUrl: true },
+  });
+  if (previous && input.provider && input.provider !== previous.provider) {
+    throw new HttpError(400, "Validation failed", { provider: ["A connection's provider can't be changed"] });
+  }
+  const provider = (previous?.provider ??
+    input.provider ??
+    (PROVIDERS.includes(name as ProviderName) ? name : undefined)) as ProviderName | undefined;
+  if (!provider || !PROVIDERS.includes(provider)) {
+    throw new HttpError(400, "Validation failed", { provider: ["Choose a provider"] });
+  }
   const apiKey = input.apiKey || undefined;
   if (provider !== "ollama" && (!apiKey || apiKey.length < 8)) {
     throw new HttpError(400, "Validation failed", { apiKey: ["That does not look like an API key"] });
@@ -320,35 +352,44 @@ export async function saveApiKey(req: Request, res: Response) {
   }
 
   const baseUrl = input.baseUrl ? normalizeBaseUrl(input.baseUrl) : undefined;
-  const workspaceId = req.workspaceId!;
   await assertAllowed(workspaceId, connectionTarget(provider, baseUrl), "baseUrl");
   await verifyLlmConnection(provider, apiKey, baseUrl);
   const encryptedKey = apiKey ? encrypt(apiKey) : null;
-  const previous = await prisma.llmCredential.findUnique({
-    where: { workspaceId_provider: { workspaceId, provider } },
-    select: { baseUrl: true },
-  });
-  const credential = await prisma.llmCredential.upsert({
-    where: { workspaceId_provider: { workspaceId, provider } },
-    create: { workspaceId, provider, encryptedKey, baseUrl },
-    update: { encryptedKey, baseUrl: baseUrl ?? null },
-  });
+  let credential;
+  try {
+    credential = previous
+      ? await prisma.llmCredential.update({
+          where: { workspaceId_name: { workspaceId, name } },
+          data: { encryptedKey, baseUrl: baseUrl ?? null },
+        })
+      : await prisma.llmCredential.create({ data: { workspaceId, name, provider, encryptedKey, baseUrl } });
+  } catch (error) {
+    // Another request created the same name between the read and the write.
+    if (isUniqueViolation(error)) {
+      throw new HttpError(409, "Validation failed", { name: [`A connection named ${name} already exists`] });
+    }
+    throw error;
+  }
+  // Capabilities are kept per provider and host, not per connection, so a
+  // connection's old and new hosts start over whichever connection uses them.
   await clearCapabilities(workspaceId, provider, previous?.baseUrl);
   if (previous?.baseUrl !== credential.baseUrl) await clearCapabilities(workspaceId, provider, credential.baseUrl);
   res.json({ key: publicKey(provider, credential) });
 }
 
 export async function deleteApiKey(req: Request, res: Response) {
-  const { provider } = apiKeyParamsSchema.parse(req.params);
+  const { name } = apiKeyParamsSchema.parse(req.params);
   const credential = await prisma.llmCredential.findUnique({
-    where: { workspaceId_provider: { workspaceId: req.workspaceId!, provider } },
-    select: { baseUrl: true },
+    where: { workspaceId_name: { workspaceId: req.workspaceId!, name } },
+    select: { provider: true, baseUrl: true },
   });
-  const { count } = await prisma.llmCredential.deleteMany({ where: { workspaceId: req.workspaceId, provider } });
-  if (count === 0) {
-    throw new HttpError(404, "No key stored for this provider");
+  const { count } = await prisma.llmCredential.deleteMany({ where: { workspaceId: req.workspaceId, name } });
+  if (count === 0 || !credential) {
+    throw new HttpError(404, NOT_FOUND);
   }
-  await clearCapabilities(req.workspaceId!, provider, credential?.baseUrl);
+  if (PROVIDERS.includes(credential.provider as ProviderName)) {
+    await clearCapabilities(req.workspaceId!, credential.provider as ProviderName, credential.baseUrl);
+  }
   res.status(204).end();
 }
 

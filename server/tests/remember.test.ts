@@ -509,7 +509,7 @@ describe("webhook intake", () => {
 });
 
 describe("worker", () => {
-  const credentials = async () => ({ keys: { anthropic: "k" }, baseUrls: {}, connections: { anthropic: { apiKey: "k" } } });
+  const credentials = async () => ({ keys: { anthropic: "k" }, connections: { anthropic: { provider: "anthropic" as const, apiKey: "k" } } });
 
   const drafted = (rule: Record<string, unknown> = {}) => ({
     reason: "Reads the request as a layering rule.",

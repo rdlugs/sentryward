@@ -66,11 +66,14 @@ export function hasOverrides(repo: Pick<ForgeRepo, "followGlobal" | "settings">)
   return !repo.followGlobal && Object.keys(repo.settings).length > 0
 }
 
+// A fallback runs on the primary connection unless it names its own.
+export type FallbackEntry = string | { model: string; connection: string }
+
 export interface ConfigOverride {
   profile?: string
   llm?: {
     model?: string
-    fallbackModels?: string[]
+    fallbackModels?: FallbackEntry[]
     // Per-purpose models; unset or null uses model.
     walkthroughModel?: string | null
     verifyModel?: string | null
@@ -78,8 +81,12 @@ export interface ConfigOverride {
     temperature?: number
     maxTokens?: number
     contextBudget?: number | null
-    // A live reference to a connection saved in Settings > API keys.
-    connection?: LlmProviderName | null
+    // A live reference to a saved connection, by name, for the primary model.
+    connection?: string | null
+    // Per-purpose connections; null uses connection.
+    walkthroughConnection?: string | null
+    verifyConnection?: string | null
+    specialistConnection?: string | null
     // Legacy endpoint fields are accepted until the setting is saved again.
     baseUrl?: string | null
     endpointKey?: LlmProviderName | null
@@ -173,7 +180,7 @@ export interface EffectiveConfig {
   profile: string
   llm: {
     model: string
-    fallbackModels: string[]
+    fallbackModels: FallbackEntry[]
     // null uses model.
     walkthroughModel: string | null
     verifyModel: string | null
@@ -182,8 +189,13 @@ export interface EffectiveConfig {
     maxTokens: number
     // null derives the prompt budget from the model's context window.
     contextBudget: number | null
-    // The saved connection used for all model calls. Null is unconfigured.
-    connection: LlmProviderName | null
+    // The saved connection the primary model (and every model that names
+    // none) runs on. Null is unconfigured.
+    connection: string | null
+    // null uses connection.
+    walkthroughConnection: string | null
+    verifyConnection: string | null
+    specialistConnection: string | null
     // One endpoint for every model call; null means each provider's official API.
     baseUrl: string | null
     // The stored key sent to baseUrl; null sends each model's own provider key.

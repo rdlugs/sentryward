@@ -48,7 +48,7 @@ beforeEach(async () => {
   });
   connectionId = connection.id;
   await prisma.llmCredential.create({
-    data: { workspaceId: created.workspace.id, provider: "openai", encryptedKey: encrypt("sk-openai-test") },
+    data: { workspaceId: created.workspace.id, name: "openai", provider: "openai", encryptedKey: encrypt("sk-openai-test") },
   });
 });
 
@@ -595,6 +595,34 @@ describe("GET /api/repos/:id/config", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("reads connections the repository file names per model, and warns about one the workspace lacks", async () => {
+    const repo = await prisma.repository.create({
+      data: { connectionId, provider: "gitlab", host: "gitlab.com", fullPath: "team/web", externalId: "1", defaultBranch: "trunk" },
+    });
+    const yaml = [
+      "llm:",
+      "  verify_connection: openai",
+      "  fallback_models:",
+      "    - model: openai/gpt-5",
+      "      connection: openai-backup",
+      "",
+    ].join("\n");
+    const { fetch } = fetchStub([{ url: /\/repository\/files\/\.sentryward\.yaml\/raw\?ref=trunk$/, body: yaml }]);
+    vi.stubGlobal("fetch", fetch);
+
+    const res = await request(app).get(`/api/repos/${repo.id}/config`).set("Cookie", cookie);
+
+    expect(res.status).toBe(200);
+    expect(res.body.config.llm).toMatchObject({
+      verifyConnection: "openai",
+      fallbackModels: [{ model: "openai/gpt-5", connection: "openai-backup" }],
+    });
+    expect(res.body.sources).toMatchObject({ "llm.verifyConnection": "repoFile", "llm.fallbackModels": "repoFile" });
+    expect(res.body.warnings).toEqual([
+      'The LLM connection "openai-backup" named in .sentryward.yaml does not exist in this workspace: models that use it fail, and fallbacks on it are skipped',
+    ]);
+  });
+
   it("404s for another user's repository", async () => {
     const repo = await prisma.repository.create({
       data: { connectionId, provider: "gitlab", host: "gitlab.com", fullPath: "team/web", externalId: "1", defaultBranch: "main" },
@@ -1067,6 +1095,36 @@ describe("GET and PUT /api/config/global", () => {
     expect(unsaved.body.errors.connection).toEqual([
       "Select a connection configured in Settings > API keys",
     ]);
+  });
+
+  it("requires every per-model connection of a configuration to be saved", async () => {
+    const res = await request(app)
+      .put("/api/config/global")
+      .set("Cookie", cookie)
+      .send({
+        settings: {
+          llm: {
+            connection: "openai",
+            verifyConnection: "gone",
+            fallbackModels: ["openai/gpt-5-mini", { model: "openai/gpt-5", connection: "also-gone" }],
+          },
+        },
+        revision: await globalRevision(),
+      });
+    expect(res.status).toBe(400);
+    expect(res.body.errors).toEqual({
+      verifyConnection: ["Select a connection configured in Settings > API keys"],
+      fallbackModels: ["Select a connection configured in Settings > API keys"],
+    });
+
+    const saved = await request(app)
+      .put("/api/config/global")
+      .set("Cookie", cookie)
+      .send({
+        settings: { llm: { connection: "openai", fallbackModels: [{ model: "openai/gpt-5", connection: "openai" }] } },
+        revision: await globalRevision(),
+      });
+    expect(saved.status).toBe(200);
   });
 
   it("keeps each user's global config separate", async () => {

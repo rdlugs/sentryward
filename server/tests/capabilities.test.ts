@@ -9,7 +9,9 @@ import { encrypt } from "../src/lib/crypto.ts";
 import { prisma } from "../src/lib/prisma.ts";
 import { capabilityLedgerFor, endpointOf } from "../src/services/llmCapabilities.ts";
 import { probeModel } from "../src/services/llmProbe.ts";
-import { prepareCapabilities, type Probe } from "../src/worker/capabilities.ts";
+import { capabilityTargets, prepareCapabilities, type Probe } from "../src/worker/capabilities.ts";
+
+const capabilityModels = (config: Config) => capabilityTargets(config).map((target) => target.model);
 import { fetchStub, type StubRoute } from "./helpers/fetchStub.ts";
 import { createUser } from "./helpers/users.ts";
 
@@ -365,7 +367,7 @@ describe("stored capabilities", () => {
       spent: [{ model: "openai/gpt-x", inputTokens: 5, outputTokens: 1, latencyMs: 3 }],
     }));
     const prepare = () =>
-      prepareCapabilities({ workspaceId, config, keys: {}, endpoint: router, baseUrls: {}, probe, warnings: [] });
+      prepareCapabilities({ workspaceId, config, models: capabilityModels(config), keys: {}, endpoint: router, baseUrls: {}, probe, warnings: [] });
 
     const first = await prepare();
     expect(first.ledger.get("openai/gpt-x")).toEqual({ thinking: "none", tools: false });
@@ -387,7 +389,7 @@ describe("stored capabilities", () => {
       spent: [],
     }));
     const prepare = async () => {
-      const prepared = await prepareCapabilities({ workspaceId, config, keys: {}, endpoint: router, baseUrls: {}, probe, warnings: [] });
+      const prepared = await prepareCapabilities({ workspaceId, config, models: capabilityModels(config), keys: {}, endpoint: router, baseUrls: {}, probe, warnings: [] });
       await prepared.persist();
       return prepared;
     };
@@ -420,7 +422,7 @@ describe("stored capabilities", () => {
       return { capabilities: { thinking: "options" as const }, detail: model, spent: [] };
     });
 
-    const prepared = await prepareCapabilities({ workspaceId, config, keys: {}, endpoint: router, baseUrls: {}, probe, warnings: [] });
+    const prepared = await prepareCapabilities({ workspaceId, config, models: capabilityModels(config), keys: {}, endpoint: router, baseUrls: {}, probe, warnings: [] });
 
     expect(peak).toBe(2);
     expect(prepared.ledger.get("openai/gpt-y")).toEqual({ thinking: "options" });
@@ -428,9 +430,9 @@ describe("stored capabilities", () => {
 
   it("does not probe when nothing needs an answer, or the table has one", async () => {
     const probe = vi.fn<Probe>();
-    await prepareCapabilities({ workspaceId, config: DEFAULT_CONFIG, keys: {}, endpoint: router, baseUrls: {}, probe, warnings: [] });
+    await prepareCapabilities({ workspaceId, config: DEFAULT_CONFIG, models: capabilityModels(DEFAULT_CONFIG), keys: {}, endpoint: router, baseUrls: {}, probe, warnings: [] });
     const native: Config = { ...DEFAULT_CONFIG, llm: { ...DEFAULT_CONFIG.llm, thinking: "high" } };
-    await prepareCapabilities({ workspaceId, config: native, keys: { anthropic: "k" }, endpoint: undefined, baseUrls: {}, probe, warnings: [] });
+    await prepareCapabilities({ workspaceId, config: native, models: capabilityModels(native), keys: { anthropic: "k" }, endpoint: undefined, baseUrls: {}, probe, warnings: [] });
     expect(probe).not.toHaveBeenCalled();
   });
 
@@ -440,6 +442,7 @@ describe("stored capabilities", () => {
     await prepareCapabilities({
       workspaceId,
       config,
+      models: capabilityModels(config),
       keys: {},
       endpoint: router,
       baseUrls: {},
@@ -453,7 +456,7 @@ describe("stored capabilities", () => {
 
   it("lists a connection's rows by host and forgets them when it is saved or removed", async () => {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "openai", encryptedKey: encrypt("sk-secret-1234"), baseUrl: "http://router.test/v1" },
+      data: { workspaceId, name: "openai", provider: "openai", encryptedKey: encrypt("sk-secret-1234"), baseUrl: "http://router.test/v1" },
     });
     await row("anthropic/claude-x", "http://router.test/v1", { detail: "thinking options work" });
     await row("openai/gpt-y", "");
@@ -477,7 +480,7 @@ describe("stored capabilities", () => {
 
   it("probes a model after a passing test and returns what it found", async () => {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "openai", encryptedKey: encrypt("sk-secret-1234"), baseUrl: "http://router.test/v1" },
+      data: { workspaceId, name: "openai", provider: "openai", encryptedKey: encrypt("sk-secret-1234"), baseUrl: "http://router.test/v1" },
     });
     vi.stubGlobal(
       "fetch",

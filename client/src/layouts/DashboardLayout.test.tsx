@@ -57,6 +57,8 @@ describe("DashboardLayout", () => {
 
   describe("attention indicators", () => {
     const apiKey = {
+      id: null,
+      name: "anthropic",
       provider: "anthropic",
       stored: true,
       last4: "abcd",

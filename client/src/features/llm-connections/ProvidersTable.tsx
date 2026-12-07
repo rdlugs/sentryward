@@ -6,9 +6,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useIsBelowSm } from "@/hooks/use-mobile"
 import { nextSort, type Sort } from "@/hooks/use-sort"
 import { cn } from "@/lib/utils"
-import { useApiKeyStatuses, type ApiKey, type LlmConnectionStatus, type LlmProvider } from "./api"
+import { useApiKeyStatuses, type ApiKey, type LlmConnectionStatus } from "./api"
 import { ConnectionStateBadge } from "./ApiKeyStatusBadge"
 import { connectionState, isCheckable, STATE_RANK, type ConnectionState } from "./health"
+import { connectionLabel } from "./format"
 import { LLM_PROVIDERS } from "./providers"
 import { ProviderButtons, ProviderCell, UpdatedText } from "./ProviderRow"
 import { ATTENTION, reason, useProviderState } from "./providerState"
@@ -21,14 +22,14 @@ const COLUMNS: { key: ProviderSortKey; label: string }[] = [
   { key: "updated", label: "Updated" },
 ]
 
-type Statuses = Partial<Record<LlmProvider, LlmConnectionStatus | undefined>>
+type Statuses = Partial<Record<string, LlmConnectionStatus | undefined>>
 
 function sortValue(key: ApiKey, sortKey: ProviderSortKey, statuses: Statuses): string | number | null {
   switch (sortKey) {
     case "provider":
-      return LLM_PROVIDERS[key.provider].label.toLowerCase()
+      return connectionLabel(key, LLM_PROVIDERS[key.provider].label).toLowerCase()
     case "status":
-      return STATE_RANK[connectionState(key, statuses[key.provider])]
+      return STATE_RANK[connectionState(key, statuses[key.name])]
     case "updated":
       return key.updatedAt ? new Date(key.updatedAt).getTime() : null
   }
@@ -39,7 +40,7 @@ function sortValue(key: ApiKey, sortKey: ProviderSortKey, statuses: Statuses): s
 function sortKeys(keys: ApiKey[], sort: Sort<ProviderSortKey>, statuses: Statuses) {
   if (!sort) return keys
   const sign = sort.dir === "asc" ? 1 : -1
-  const label = (key: ApiKey) => LLM_PROVIDERS[key.provider].label
+  const label = (key: ApiKey) => connectionLabel(key, LLM_PROVIDERS[key.provider].label)
   return [...keys].sort((a, b) => {
     const left = sortValue(a, sort.key, statuses)
     const right = sortValue(b, sort.key, statuses)
@@ -71,7 +72,7 @@ function ProviderTableRow({ apiKey, onDetails, onConnect, onRemove }: { apiKey: 
   const provider = useProviderState(apiKey)
   return (
     <TableRow
-      aria-label={LLM_PROVIDERS[apiKey.provider].label}
+      aria-label={connectionLabel(apiKey, LLM_PROVIDERS[apiKey.provider].label)}
       data-attention={ATTENTION[provider.state] ? provider.state : undefined}
       className={cn(ATTENTION[provider.state])}
     >
@@ -103,7 +104,7 @@ function ProviderItem({ apiKey, onDetails, onConnect, onRemove }: { apiKey: ApiK
   const provider = useProviderState(apiKey)
   return (
     <li
-      aria-label={LLM_PROVIDERS[apiKey.provider].label}
+      aria-label={connectionLabel(apiKey, LLM_PROVIDERS[apiKey.provider].label)}
       data-attention={ATTENTION[provider.state] ? provider.state : undefined}
       className="flex flex-col gap-2 border-b py-3 last:border-0"
     >
@@ -143,7 +144,7 @@ export function ProvidersTable({ keys, ...handlers }: { keys: ApiKey[] } & RowHa
           <SortControl columns={COLUMNS} defaultLabel="Saved order" sort={sort} onSortChange={setSort} />
           <ul aria-label="LLM providers">
             {sorted.map((key) => (
-              <ProviderItem key={key.provider} apiKey={key} {...handlers} />
+              <ProviderItem key={key.name} apiKey={key} {...handlers} />
             ))}
           </ul>
         </CardContent>
@@ -173,7 +174,7 @@ export function ProvidersTable({ keys, ...handlers }: { keys: ApiKey[] } & RowHa
           </TableHeader>
           <TableBody>
             {sorted.map((key) => (
-              <ProviderTableRow key={key.provider} apiKey={key} {...handlers} />
+              <ProviderTableRow key={key.name} apiKey={key} {...handlers} />
             ))}
           </TableBody>
         </Table>

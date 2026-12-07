@@ -118,9 +118,17 @@ export async function incrementFor({
   // have none. Caller context only adds evidence to findings, so it does not
   // force a full review. Agent files were off for every review stored before
   // the setting existed, so the default (off) is what that review used:
-  // turning them on since still forces one.
+  // turning them on since still forces one. Configs stored before models had
+  // connections of their own ran every model on the primary one, which is
+  // what no purpose connection (null) means.
   const lastConfig = stored && {
     ...stored,
+    llm: {
+      ...stored.llm,
+      walkthroughConnection: stored.llm.walkthroughConnection ?? null,
+      verifyConnection: stored.llm.verifyConnection ?? null,
+      specialistConnection: stored.llm.specialistConnection ?? null,
+    },
     review: {
       ...stored.review,
       impactDepth: stored.review.impactDepth ?? config.review.impactDepth,
