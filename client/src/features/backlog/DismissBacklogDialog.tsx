@@ -16,7 +16,7 @@ import {
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
 import { applyServerErrors } from "@/features/auth/applyServerErrors"
-import { useSetBacklogState } from "./api"
+import { useBulkDismissBacklog, useSetBacklogState } from "./api"
 import type { BacklogItem } from "./types"
 
 const NOTE_MAX = 1000
@@ -28,15 +28,22 @@ type DismissInput = z.infer<typeof dismissSchema>
 
 // Dismissing takes an item out of the backlog for good (shipping the same
 // problem again leaves it dismissed), so it asks why, for whoever looks later.
+// One dialog for one item or a selection: a single one keeps its own route,
+// so its failure message stays specific.
 export function DismissBacklogDialog({
-  item,
+  items,
   onOpenChange,
+  onDismissed,
 }: {
-  item: Pick<BacklogItem, "id" | "title"> | null
+  items: Pick<BacklogItem, "id" | "title">[] | null
   onOpenChange: (open: boolean) => void
+  onDismissed?: () => void
 }) {
   const setState = useSetBacklogState()
+  const bulk = useBulkDismissBacklog()
   const form = useForm<DismissInput>({ resolver: zodResolver(dismissSchema), defaultValues: { note: "" } })
+  const count = items?.length ?? 0
+  const single = count === 1 ? items![0] : null
 
   function handleOpenChange(next: boolean) {
     onOpenChange(next)
@@ -44,10 +51,16 @@ export function DismissBacklogDialog({
   }
 
   async function onSubmit({ note }: DismissInput) {
-    if (!item) return
+    if (!items?.length) return
     try {
-      await setState.mutateAsync({ id: item.id, state: "dismissed", ...(note ? { note } : {}) })
-      toast.success("Backlog item dismissed")
+      if (single) {
+        await setState.mutateAsync({ id: single.id, state: "dismissed", ...(note ? { note } : {}) })
+        toast.success("Backlog item dismissed")
+      } else {
+        await bulk.mutateAsync({ ids: items.map((item) => item.id), ...(note ? { note } : {}) })
+        toast.success(`${count} backlog items dismissed`)
+      }
+      onDismissed?.()
       handleOpenChange(false)
     } catch (error) {
       applyServerErrors(error, form.setError)
@@ -55,14 +68,20 @@ export function DismissBacklogDialog({
   }
 
   return (
-    <Dialog open={item !== null} onOpenChange={handleOpenChange}>
+    <Dialog open={items !== null && count > 0} onOpenChange={handleOpenChange}>
       <DialogContent>
         <form onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-4">
           <DialogHeader>
-            <DialogTitle>Dismiss this backlog item?</DialogTitle>
+            <DialogTitle>{single ? "Dismiss this backlog item?" : `Dismiss ${count} backlog items?`}</DialogTitle>
             <DialogDescription>
-              <span className="font-medium text-foreground">{item?.title}</span> leaves the backlog and stays
-              dismissed if it ships again, until you reopen it.
+              {single ? (
+                <>
+                  <span className="font-medium text-foreground">{single.title}</span> leaves the backlog and stays
+                  dismissed if it ships again, until you reopen it.
+                </>
+              ) : (
+                "They leave the backlog and stay dismissed if they ship again, until you reopen them."
+              )}
             </DialogDescription>
           </DialogHeader>
           <Controller
@@ -94,7 +113,7 @@ export function DismissBacklogDialog({
             </DialogClose>
             <Button type="submit" variant="destructive" disabled={form.formState.isSubmitting}>
               {form.formState.isSubmitting ? <Loader2 className="animate-spin" /> : <EyeOff />}
-              Dismiss item
+              {single ? "Dismiss item" : `Dismiss ${count} items`}
             </Button>
           </DialogFooter>
         </form>

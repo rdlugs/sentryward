@@ -5,10 +5,12 @@ import { toast } from "sonner"
 import { SortableHead } from "@/components/SortableHead"
 import { NoMatchesRow } from "@/components/TableFilters"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useIsBelowSm } from "@/hooks/use-mobile"
+import type { RowSelection } from "@/hooks/use-row-selection"
 import type { Sort } from "@/hooks/use-sort"
 import { formatDate, timeAgo } from "@/lib/time"
 import { SeverityBadge } from "@/features/reviews/badges"
@@ -17,8 +19,20 @@ import { changeLabel } from "@/features/reviews/links"
 import { useSetBacklogState } from "./api"
 import { BacklogStateBadge } from "./BacklogStateBadge"
 import { DismissBacklogDialog } from "./DismissBacklogDialog"
-import { ORIGIN_LABEL } from "./options"
+import { canBulkDismiss, ORIGIN_LABEL } from "./options"
 import type { BacklogItem, BacklogSortKey } from "./types"
+
+function SelectItem({ item, selection, className }: { item: BacklogItem; selection: RowSelection; className?: string }) {
+  if (!canBulkDismiss(item)) return null
+  return (
+    <Checkbox
+      className={className}
+      checked={selection.isSelected(item.id)}
+      onCheckedChange={(checked) => selection.setSelected(item.id, checked === true)}
+      aria-label={`Select ${item.title}`}
+    />
+  )
+}
 
 // The page has room for the name; the owner is in the tooltip.
 function repoName(fullPath: string) {
@@ -67,7 +81,7 @@ function BacklogActions({ item }: { item: BacklogItem }) {
         </DropdownMenuContent>
       </DropdownMenu>
       {/* A sibling of the menu, not inside it, so it stays mounted after the menu closes. */}
-      <DismissBacklogDialog item={dismissing ? item : null} onOpenChange={setDismissing} />
+      <DismissBacklogDialog items={dismissing ? [item] : null} onOpenChange={setDismissing} />
     </>
   )
 }
@@ -118,10 +132,11 @@ const COLUMNS: { key: BacklogSortKey; label: string }[] = [
 
 // Below `sm` the columns become a stacked card per item, so the list reflows
 // at 320px instead of scrolling sideways (WCAG 1.4.10).
-function BacklogCard({ item }: { item: BacklogItem }) {
+function BacklogCard({ item, selection }: { item: BacklogItem; selection?: RowSelection }) {
   return (
     <li className="flex flex-col gap-2 border-b py-3 last:border-0">
       <div className="flex items-start gap-2">
+        {selection && <SelectItem item={item} selection={selection} className="mt-1" />}
         <div className="min-w-0 flex-1">
           <div className="font-medium break-words">{item.title}</div>
           <div className="font-mono text-xs break-all text-muted-foreground">
@@ -148,6 +163,7 @@ export function BacklogTable({
   sort,
   onSort,
   emptyMessage,
+  selection,
 }: {
   items: BacklogItem[]
   // Applied by the server, since the list is paged there.
@@ -155,13 +171,16 @@ export function BacklogTable({
   onSort: (key: BacklogSortKey) => void
   // Shown in place of rows; the headers stay so the table keeps its shape.
   emptyMessage: ReactNode
+  // Checkboxes for a bulk action; left out, the list has none.
+  selection?: RowSelection
 }) {
+  const selectable = selection ? items.some(canBulkDismiss) : false
   const cards = useIsBelowSm()
   if (cards) {
     return items.length ? (
       <ul aria-label="Backlog">
         {items.map((item) => (
-          <BacklogCard key={item.id} item={item} />
+          <BacklogCard key={item.id} item={item} selection={selection} />
         ))}
       </ul>
     ) : (
@@ -173,6 +192,16 @@ export function BacklogTable({
     <Table>
       <TableHeader>
         <TableRow>
+          {selection && (
+            <TableHead className="w-8">
+              <Checkbox
+                checked={selection.pageChecked}
+                onCheckedChange={(checked) => selection.setPageSelected(checked === true)}
+                disabled={!selectable}
+                aria-label="Select all open items on this page"
+              />
+            </TableHead>
+          )}
           {COLUMNS.map((column) => (
             <SortableHead key={column.key} label={column.label} sortKey={column.key} sort={sort} onSort={onSort} />
           ))}
@@ -181,9 +210,14 @@ export function BacklogTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {!items.length && <NoMatchesRow colSpan={COLUMNS.length + 2}>{emptyMessage}</NoMatchesRow>}
+        {!items.length && <NoMatchesRow colSpan={COLUMNS.length + (selection ? 3 : 2)}>{emptyMessage}</NoMatchesRow>}
         {items.map((item) => (
           <TableRow key={item.id}>
+            {selection && (
+              <TableCell>
+                <SelectItem item={item} selection={selection} />
+              </TableCell>
+            )}
             <TableCell className="max-w-md whitespace-normal">
               <div className="font-medium">{item.title}</div>
               <div className="truncate font-mono text-xs text-muted-foreground">

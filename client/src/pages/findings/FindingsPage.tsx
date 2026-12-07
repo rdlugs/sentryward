@@ -76,6 +76,7 @@ export function FindingsPage() {
             repoOptions={repoOptions}
             id="finding"
             showState
+            bulkIgnore
             searchLabel="Search findings"
             emptyMessage={{
               none: "No findings yet. Findings from your reviews will show up here.",

@@ -604,6 +604,36 @@ describe("/api/backlog", () => {
     expect((await request(app).patch(`/api/backlog/${item!.id}`).set("Cookie", other.cookie).send({ state: "open" })).status).toBe(404);
     expect((await request(app).get("/api/backlog").set("Cookie", other.cookie)).body.total).toBe(0);
   });
+  it("dismisses several items at once with one note", async () => {
+    await seed();
+    const ids = (await items()).map((item) => item.id);
+    const res = await request(app)
+      .post("/api/backlog/bulk")
+      .set("Cookie", cookie)
+      .send({ ids: [...ids, ids[0]], note: "  legacy module  " });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ updated: ids.length });
+    for (const item of await items()) {
+      expect(item).toMatchObject({ state: "dismissed", dismissNote: "legacy module" });
+      expect(item.dismissedAt).not.toBeNull();
+    }
+  });
+
+  it("changes nothing in a bulk dismiss when one item is another workspace's or a tombstone", async () => {
+    await seed();
+    const [first, second] = await items();
+    const other = await createUser("other@example.com");
+    const foreign = await request(app).post("/api/backlog/bulk").set("Cookie", other.cookie).send({ ids: [first!.id] });
+    expect(foreign.status).toBe(404);
+
+    await prisma.backlogItem.update({ where: { id: second!.id }, data: { scrubbedAt: new Date() } });
+    const scrubbed = await request(app).post("/api/backlog/bulk").set("Cookie", cookie).send({ ids: [first!.id, second!.id] });
+    expect(scrubbed.status).toBe(404);
+    expect((await prisma.backlogItem.findUnique({ where: { id: first!.id } }))!.state).toBe("open");
+
+    expect((await request(app).post("/api/backlog/bulk").set("Cookie", cookie).send({ ids: [] })).status).toBe(400);
+  });
+
   it("hides retention tombstones from the list, stats, detail and updates", async () => {
     await seed();
     const [item] = await items();

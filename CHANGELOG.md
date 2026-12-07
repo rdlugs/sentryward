@@ -8,6 +8,17 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Bulk ignore on the Findings tab: tick findings (or the whole page) and
+  ignore them in one go with a single reason and note, via the new
+  `POST /api/findings/bulk`. Already ignored findings have no checkbox, and
+  the False positives tab has no selection.
+- Bulk dismiss on the Backlog page: tick open items (or the whole page) and
+  dismiss them with one note, via the new `POST /api/backlog/bulk`. Both
+  endpoints take up to 100 ids and change nothing if any id is not the
+  workspace's.
+
 ### Changed
 
 - The LLM Config tab is regrouped and trimmed. Primary model (connection,

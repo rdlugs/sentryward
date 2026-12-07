@@ -6,6 +6,7 @@ import { Prisma } from "../generated/prisma/client.ts";
 import { reviewResultSchema } from "../review/core/models.ts";
 import { CATEGORIES, SEVERITIES, type Category } from "../review/core/severity.ts";
 import {
+  bulkIgnoreFindingsSchema,
   findingCalibrationQuerySchema,
   findingIdParamSchema,
   findingStatsQuerySchema,
@@ -323,4 +324,32 @@ export async function updateFinding(req: Request, res: Response) {
     select: listFields,
   });
   res.json({ finding });
+}
+
+// Ignore several findings at once, as the single route does for one. Every id
+// must be the workspace's, or nothing changes.
+export async function bulkIgnoreFindings(req: Request, res: Response) {
+  const { ids, reason, note } = bulkIgnoreFindingsSchema.parse(req.body);
+  const owned = await prisma.finding.findMany({
+    where: { id: { in: ids }, ...ownedBy(req.workspaceId!) },
+    select: { id: true },
+  });
+  if (owned.length !== ids.length) {
+    throw new HttpError(404, "Finding not found");
+  }
+  // As in updateFinding: a resolved finding is no longer "fixed" or
+  // "invalidated" once it is ignored. Filtered in the write, not from the read
+  // above, so a lifecycle change the worker makes in between is still caught.
+  const ignoredAt = new Date();
+  await prisma.$transaction([
+    prisma.finding.updateMany({
+      where: { id: { in: ids } },
+      data: { state: "ignored", ignoredAt, ignoreReason: reason, ignoreNote: note || null, resolvedAt: null },
+    }),
+    prisma.finding.updateMany({
+      where: { id: { in: ids }, lifecycle: { in: ["fixed", "invalidated"] } },
+      data: { lifecycle: "still_open" },
+    }),
+  ]);
+  res.json({ updated: ids.length });
 }

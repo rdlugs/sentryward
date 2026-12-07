@@ -948,6 +948,58 @@ describe("GET /api/findings/calibration", () => {
   });
 });
 
+describe("POST /api/findings/bulk", () => {
+  it("ignores several findings with one reason and note", async () => {
+    await sync(base);
+    const ids = (await rows()).map((row) => row.id);
+    const res = await request(app)
+      .post("/api/findings/bulk")
+      .set("Cookie", cookie)
+      .send({ ids, reason: "intentional", note: "  Known trade-off.  " });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ updated: ids.length });
+    for (const row of await rows()) {
+      expect(row).toMatchObject({ state: "ignored", ignoreReason: "intentional", ignoreNote: "Known trade-off." });
+    }
+  });
+
+  it("no longer calls a fixed finding fixed once it is bulk ignored", async () => {
+    await sync(base);
+    const [gone, ...rest] = base.findings;
+    await sync({ ...base, findings: rest });
+    const fixed = await byTitle(gone!.title);
+    const open = await byTitle(rest[0]!.title);
+    await request(app).post("/api/findings/bulk").set("Cookie", cookie).send({ ids: [fixed.id, open.id] });
+    expect(await byTitle(gone!.title)).toMatchObject({ state: "ignored", lifecycle: "still_open", resolvedAt: null });
+    expect((await byTitle(rest[0]!.title)).lifecycle).toBe(open.lifecycle);
+  });
+
+  it("changes nothing when one finding is another workspace's, and validates the ids", async () => {
+    await sync(base);
+    const [row] = await rows();
+    const other = await createUser("other@example.com");
+    const res = await request(app).post("/api/findings/bulk").set("Cookie", other.cookie).send({ ids: [row!.id] });
+    expect(res.status).toBe(404);
+    expect((await byTitle(row!.title)).state).toBe("open");
+
+    // One foreign id among owned ones: the owned finding is not updated either.
+    const theirs = await createRepo(other.workspace.id, "other/app");
+    await sync(base, { repositoryId: theirs });
+    const foreign = await prisma.finding.findFirstOrThrow({ where: { repositoryId: theirs } });
+    const mixed = await request(app)
+      .post("/api/findings/bulk")
+      .set("Cookie", cookie)
+      .send({ ids: [row!.id, foreign.id] });
+    expect(mixed.status).toBe(404);
+    expect((await byTitle(row!.title)).state).toBe("open");
+    expect((await prisma.finding.findUniqueOrThrow({ where: { id: foreign.id } })).state).toBe("open");
+
+    expect((await request(app).post("/api/findings/bulk").set("Cookie", cookie).send({ ids: [] })).status).toBe(400);
+    const tooMany = Array.from({ length: 101 }, () => crypto.randomUUID());
+    expect((await request(app).post("/api/findings/bulk").set("Cookie", cookie).send({ ids: tooMany })).status).toBe(400);
+  });
+});
+
 describe("PATCH /api/findings/:id", () => {
   it("ignores and reopens a finding", async () => {
     await sync(base);

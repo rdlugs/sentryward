@@ -39,7 +39,7 @@ function Actions({ finding }: { finding: FindingRow }) {
           Ignore
         </Button>
       )}
-      <IgnoreFindingDialog finding={ignoring ? finding : null} onOpenChange={setIgnoring} />
+      <IgnoreFindingDialog findings={ignoring ? [finding] : null} onOpenChange={setIgnoring} />
       <ReopenFindingDialog finding={reopening ? finding : null} onOpenChange={setReopening} />
       {finding.lastJobId && (
         <Button variant="ghost" asChild>

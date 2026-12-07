@@ -45,3 +45,15 @@ export const updateFindingSchema = z.discriminatedUnion("state", [
     note: z.string().trim().max(1000, "Keep the note under 1000 characters").optional(),
   }),
 ]);
+
+// Ignore several findings for one reason. Capped at the largest list page,
+// since the dashboard only selects within the page on screen.
+export const bulkIgnoreFindingsSchema = z.object({
+  ids: z
+    .array(z.uuid())
+    .min(1)
+    .max(100)
+    .transform((ids) => [...new Set(ids)]),
+  reason: ignoreReasonSchema.default("not_specified"),
+  note: z.string().trim().max(1000, "Keep the note under 1000 characters").optional(),
+});

@@ -37,3 +37,14 @@ export const updateBacklogItemSchema = z.discriminatedUnion("state", [
     note: z.string().trim().max(1000, "Keep the note under 1000 characters").optional(),
   }),
 ]);
+
+// Dismiss several items with one note. Capped at the largest list page, since
+// the dashboard only selects within the page on screen.
+export const bulkDismissBacklogSchema = z.object({
+  ids: z
+    .array(z.uuid())
+    .min(1)
+    .max(100)
+    .transform((ids) => [...new Set(ids)]),
+  note: z.string().trim().max(1000, "Keep the note under 1000 characters").optional(),
+});

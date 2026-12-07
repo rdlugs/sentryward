@@ -101,3 +101,14 @@ export function useSetFindingState() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["findings"] }),
   })
 }
+
+// One request for every selected finding: the server checks they all belong
+// to the workspace before ignoring any of them.
+export function useBulkIgnoreFindings() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { ids: string[]; reason: IgnoreReason; note?: string }) =>
+      api<{ updated: number }>("/findings/bulk", { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["findings"] }),
+  })
+}

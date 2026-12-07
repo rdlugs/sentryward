@@ -1,4 +1,4 @@
-import type { BacklogAge, BacklogOrigin, BacklogResolution, BacklogState } from "./types"
+import type { BacklogAge, BacklogItem, BacklogOrigin, BacklogResolution, BacklogState } from "./types"
 
 export const BACKLOG_STATE_LABEL: Record<BacklogState, string> = {
   open: "Open",
@@ -30,3 +30,8 @@ const options = <T extends string>(labels: Record<T, string>) =>
 export const BACKLOG_STATE_OPTIONS = options(BACKLOG_STATE_LABEL)
 export const ORIGIN_OPTIONS = options(ORIGIN_LABEL)
 export const AGE_OPTIONS = AGE_FILTER.map(({ value, label }) => ({ value, label }))
+
+// Only open items can be dismissed, so only they take part in a bulk selection.
+export function canBulkDismiss(item: Pick<BacklogItem, "state">) {
+  return item.state === "open"
+}

@@ -5,6 +5,7 @@ import type { Prisma } from "../generated/prisma/client.ts";
 import {
   backlogIdParamSchema,
   backlogStatsQuerySchema,
+  bulkDismissBacklogSchema,
   listBacklogQuerySchema,
   updateBacklogItemSchema,
 } from "../schemas/backlog.schema.ts";
@@ -182,4 +183,19 @@ export async function updateBacklogItem(req: Request, res: Response) {
         };
   const item = await prisma.backlogItem.update({ where: { id }, data, select: listFields });
   res.json({ item });
+}
+
+// Dismiss several items at once, as the single route does for one. Every id
+// must be the workspace's (and not a tombstone), or nothing changes.
+export async function bulkDismissBacklog(req: Request, res: Response) {
+  const { ids, note } = bulkDismissBacklogSchema.parse(req.body);
+  const owned = await prisma.backlogItem.count({ where: { id: { in: ids }, ...ownedBy(req.workspaceId!) } });
+  if (owned !== ids.length) {
+    throw new HttpError(404, "Backlog item not found");
+  }
+  await prisma.backlogItem.updateMany({
+    where: { id: { in: ids } },
+    data: { state: "dismissed", dismissedAt: new Date(), dismissNote: note || null },
+  });
+  res.json({ updated: ids.length });
 }

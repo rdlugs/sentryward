@@ -1,5 +1,5 @@
 import { SEVERITIES, type Severity } from "@/features/reviews/types"
-import type { FindingCategory, FindingKind, FindingLifecycle, FindingState, IgnoreReason } from "./types"
+import type { FindingCategory, FindingKind, FindingLifecycle, FindingRow, FindingState, IgnoreReason } from "./types"
 
 export const STATE_LABEL: Record<FindingState, string> = { open: "Open", resolved: "Resolved", ignored: "Ignored" }
 
@@ -55,3 +55,8 @@ export const IGNORE_REASON_LABEL = Object.fromEntries(IGNORE_REASONS.map((r) => 
   IgnoreReason,
   string
 >
+
+// Only findings that can still be ignored take part in a bulk selection.
+export function canBulkIgnore(finding: Pick<FindingRow, "state">) {
+  return finding.state !== "ignored"
+}
