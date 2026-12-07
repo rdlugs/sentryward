@@ -227,6 +227,29 @@ describe("LLM Connections page", () => {
     expect(row("OpenAI")).toBeInTheDocument()
   })
 
+  it("counts providers in the header, not connections", async () => {
+    const openAi = (name: string, id: string) => ({
+      ...noKeys.keys[1],
+      id,
+      name,
+      stored: true,
+      last4: "5678",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+      serverDefault: false,
+    })
+    mockApi({
+      "GET /api/settings/api-keys": {
+        keys: [noKeys.keys[0], openAi("openai", "c1"), openAi("work", "c2"), openAi("team", "c3"), ...noKeys.keys.slice(2)],
+      },
+      "GET /api/settings/api-keys/openai/status": { status: "active" },
+      "GET /api/settings/api-keys/work/status": { status: "active" },
+      "GET /api/settings/api-keys/team/status": { status: "active" },
+    })
+    renderWithProviders(<App />, { route: "/llm-connections" })
+
+    expect(await screen.findByText("1 of 4 providers connected")).toBeInTheDocument()
+  })
+
   it("offers no Add connection to members", async () => {
     mockApi({ ...memberRoutes, "GET /api/settings/api-keys": noKeys })
     renderWithProviders(<App />, { route: "/llm-connections" })

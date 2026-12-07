@@ -45,6 +45,12 @@ export function routeKey(target: ModelTarget): string {
   return target.connection ?? "";
 }
 
+// A target named for a warning: "model via connection" when it is not on the
+// primary's connection, as the fallbacks are named.
+export function targetLabel(target: ModelTarget, primary: ModelTarget): string {
+  return targetLabels([primary, target])[1]!;
+}
+
 export interface ResolvedRoutes {
   routes: Map<string, LlmRoute>;
   // The configured fallbacks that can be called; the rest are named in warnings.
@@ -115,11 +121,12 @@ export function resolveRoutes(
     if (reason) warnings.push(`Fallback model ${labels[i]} skipped: ${lowerFirst(reason)}`);
     return !reason;
   });
+  const primaryTarget = { model: config.llm.model, connection: config.llm.connection };
   const optional = (options.optional ?? []).filter((target) => {
     const reason = unusable(target);
     if (reason) {
       warnings.push(
-        `${options.optionalLabel ?? "Model"} ${target.model} skipped: ${lowerFirst(reason)}${options.optionalInstead ? `; ${options.optionalInstead}` : ""}`,
+        `${options.optionalLabel ?? "Model"} ${targetLabel(target, primaryTarget)} skipped: ${lowerFirst(reason)}${options.optionalInstead ? `; ${options.optionalInstead}` : ""}`,
       );
     }
     return !reason;

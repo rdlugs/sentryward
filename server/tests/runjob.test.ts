@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { env } from "../src/config/env.ts";
 import { prisma } from "../src/lib/prisma.ts";
 import { applyPendingMerges } from "../src/services/backlog.ts";
 import type { ChangeSet, IssueContext, ReviewResult, ToolAnnotation } from "../src/review/core/models.ts";
@@ -2860,6 +2861,85 @@ describe("privacy policy", () => {
     expect(stored.status).toBe("completed");
     const review = (await auditRows(job.id)).find((row) => row.purpose === "review");
     expect(review).toMatchObject({ host: "llm.internal:4000", outcome: "ok" });
+  });
+
+  describe("a custom host that is not allowed", () => {
+    const internalDns = async () => [{ address: "10.0.0.8" }];
+    const credentials = async () => ({
+      keys: { anthropic: "k" },
+      connections: {
+        anthropic: { provider: "anthropic" as const, apiKey: "k" },
+        internal: { provider: "openai" as const, apiKey: "k2", baseUrl: "http://llm.internal:4000/v1" },
+      },
+    });
+    // The host check refuses private hosts in production only.
+    const inProduction = async (run: () => Promise<void>) => {
+      const original = { nodeEnv: env.NODE_ENV, allow: env.LLM_ALLOW_PRIVATE_HOSTS };
+      env.NODE_ENV = "production";
+      env.LLM_ALLOW_PRIVATE_HOSTS = false;
+      try {
+        await run();
+      } finally {
+        env.NODE_ENV = original.nodeEnv;
+        env.LLM_ALLOW_PRIVATE_HOSTS = original.allow;
+      }
+    };
+
+    it("skips a fallback on it with a warning", async () => {
+      const job = await claimedJob();
+      await prisma.repository.update({
+        where: { id: repositoryId },
+        data: { settings: { llm: { fallbackModels: [{ model: "openai/gpt-5", connection: "internal" }] } } },
+      });
+      const { runDeps, model } = deps({}, { code_review: { findings: [] }, walkthrough: WALKTHROUGH });
+
+      await inProduction(() =>
+        runJob(job, { ...runDeps, credentialsFor: credentials, policyFor: policy(), resolveHost: internalDns }),
+      );
+
+      const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+      expect(stored.status).toBe("completed");
+      expect((stored.result as unknown as ReviewResult).warnings.join("\n")).toContain(
+        "Fallback model openai/gpt-5 via internal skipped: LLM host llm.internal is not allowed",
+      );
+      expect(model.requests.map((request) => request.model)).not.toContain("openai/gpt-5");
+    });
+
+    it("ignores it for a pass that is off", async () => {
+      const job = await claimedJob();
+      await prisma.repository.update({
+        where: { id: repositoryId },
+        data: {
+          settings: {
+            llm: { walkthroughModel: "openai/gpt-5", walkthroughConnection: "internal" },
+            output: { walkthrough: false },
+          },
+        },
+      });
+      const { runDeps } = deps({}, { code_review: { findings: [] } });
+
+      await inProduction(() =>
+        runJob(job, { ...runDeps, credentialsFor: credentials, policyFor: policy(), resolveHost: internalDns }),
+      );
+
+      expect((await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("completed");
+    });
+
+    it("still fails the run when the review model is on it", async () => {
+      const job = await claimedJob();
+      await prisma.repository.update({
+        where: { id: repositoryId },
+        data: { settings: { llm: { connection: "internal", model: "openai/gpt-5" } } },
+      });
+      const { runDeps, model } = deps({}, { code_review: { findings: [] } });
+
+      await inProduction(() =>
+        expect(
+          runJob(job, { ...runDeps, credentialsFor: credentials, policyFor: policy(), resolveHost: internalDns }),
+        ).rejects.toThrow(/^LLM host llm\.internal is not allowed/),
+      );
+      expect(model.requests).toHaveLength(0);
+    });
   });
 
   it("fails before any model call when the specialist model's provider is not allowed", async () => {

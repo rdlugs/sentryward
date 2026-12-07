@@ -120,6 +120,20 @@ describe("DashboardLayout", () => {
       ).toBeInTheDocument()
     })
 
+    it("reads a connection's status by its name, not its provider's", async () => {
+      mockApi({
+        "GET /api/reviews/attention": { failed: 0, since: "" },
+        "GET /api/settings/api-keys": { keys: [{ ...apiKey, id: "k2", name: "work" }] },
+        "GET /api/settings/api-keys/work/status": { status: "revoked" },
+        "GET /api/connections": { connections: [], availableApps: [] },
+      })
+      renderOn("/usage", <CheckingPage />)
+
+      expect(
+        await screen.findByRole("link", { name: /^LLM Connections\W+A connection needs attention$/ }),
+      ).toBeInTheDocument()
+    })
+
     it("starts no credential checks itself, but still flags what the server already knows", async () => {
       const keyStatus = vi.fn(() => jsonResponse(200, { status: "revoked" }))
       const connectionStatus = vi.fn(() => jsonResponse(200, { status: "revoked" }))

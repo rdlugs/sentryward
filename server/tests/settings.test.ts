@@ -205,6 +205,7 @@ describe("/api/settings/api-keys", () => {
     expect(await llmCredentialsFor(workspaceId)).toEqual({
       keys: {},
       connections: { ollama: { provider: "ollama", baseUrl: "http://host.docker.internal:11434/v1" } },
+      keyErrors: {},
     });
   });
 

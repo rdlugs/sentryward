@@ -98,6 +98,19 @@ describe("resolveRoutes", () => {
     );
   });
 
+  it("names an optional target's connection when only the connection is the problem", () => {
+    const config = withLlm({ connection: "anthropic" });
+    const { optional, warnings } = resolveRoutes(config, primaryOf(config), credentials, {
+      optional: [{ model: "anthropic/claude-sonnet-5-5", connection: "gone" }],
+      optionalLabel: "Specialist model",
+    });
+
+    expect(optional).toEqual([]);
+    expect(warnings).toEqual([
+      "Specialist model anthropic/claude-sonnet-5-5 via gone skipped: the selected gone LLM connection no longer exists: configure it in settings",
+    ]);
+  });
+
   it("keeps the legacy single endpoint for settings saved before connections", () => {
     const config = withLlm({ baseUrl: "http://llm.internal/v1", endpointKey: "anthropic" });
     const { routes } = resolveRoutes(config, primaryOf(config), credentials);

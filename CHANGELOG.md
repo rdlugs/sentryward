@@ -76,6 +76,16 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 - Saving a connection that another admin removes mid-save answers 404
   instead of 500, and a connection name such as `constructor` is no longer
   read from built-in object properties.
+- The sidebar's LLM Connections dot now flags a problem on a connection not
+  named after its provider (a revoked `work` OpenAI connection, say).
+- A fallback, the deep review specialist, or the model of a pass that is off
+  on a host that is not allowed (a private address in production) is now
+  skipped with a warning instead of failing every review. A host the review
+  model needs still fails the run.
+- The LLM Connections header counts providers again: three OpenAI
+  connections read "1 of 4 providers connected", not "3 of 6".
+- A skipped deep review specialist names its connection in the warning when
+  it is not the primary's ("... via gone skipped").
 
 ## [0.5.0] - 2026-12-04
 

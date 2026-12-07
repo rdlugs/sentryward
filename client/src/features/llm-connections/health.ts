@@ -55,10 +55,12 @@ export function needsAttention(key: ApiKey, status: LlmConnectionStatus | undefi
   return status === "revoked" || status === "unreachable" || status === "blocked"
 }
 
+// Counts providers, not rows: a provider can have several connections, and
+// one with none saved still has its card.
 export function summarize(keys: ApiKey[], statuses: Partial<Record<string, LlmConnectionStatus | undefined>>) {
   return {
-    connected: keys.filter((key) => key.stored).length,
-    total: keys.length,
+    connected: new Set(keys.filter((key) => key.stored).map((key) => key.provider)).size,
+    total: new Set(keys.map((key) => key.provider)).size,
     attention: keys.filter((key) => needsAttention(key, statuses[key.name])).length,
   }
 }

@@ -55,7 +55,7 @@ import { probeModel } from "../services/llmProbe.ts";
 import { withdrawStaleApproval } from "./staleApproval.ts";
 import { capabilityTargets, prepareCapabilities, type Probe } from "./capabilities.ts";
 import { CLOSE_CHECK_INTERVAL_MS, watchForClose } from "./closeWatch.ts";
-import { configuredTargets, resolveRoutes, routeKey, uniqueTargets, type LlmCredentials } from "./llmRoutes.ts";
+import { configuredTargets, resolveRoutes, routeKey, targetLabel, uniqueTargets, type LlmCredentials } from "./llmRoutes.ts";
 import { guardRoutes, routedGenerate, routedGenerateAgentic } from "./llmStack.ts";
 import { pushBurst } from "./burst.ts";
 import { incrementFor } from "./incremental.ts";
@@ -488,6 +488,7 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
     policy,
     [...required, ...keyed, ...configuredTargets(config.llm)],
     routes,
+    required,
     deps.resolveHost,
   );
   const refused = required.find((target) => guards.rejected(target));
@@ -499,14 +500,15 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
     ]),
   );
   const fallbackModels = keyed.filter((target) => {
-    const violation = guards.rejected(target);
-    if (violation) warnings.push(`Fallback model ${fallbackLabels.get(targetKey(target))} skipped: ${violation.message}`);
-    return !violation;
+    const reason = guards.skipReason(target);
+    if (reason) warnings.push(`Fallback model ${fallbackLabels.get(targetKey(target))} skipped: ${reason}`);
+    return !reason;
   });
   let keepSpecialist = !optionalSpecialist || usableSpecialist.length > 0;
-  const specialistViolation = optionalSpecialist && keepSpecialist ? guards.rejected(optionalSpecialist) : undefined;
-  if (specialistViolation) {
-    warnings.push(`Specialist model ${optionalSpecialist!.model} skipped: ${specialistViolation.message}; ${specialistInstead}`);
+  const specialistSkip = optionalSpecialist && keepSpecialist ? guards.skipReason(optionalSpecialist) : undefined;
+  if (specialistSkip) {
+    const label = targetLabel(optionalSpecialist!, { model: config.llm.model, connection: config.llm.connection });
+    warnings.push(`Specialist model ${label} skipped: ${specialistSkip}; ${specialistInstead}`);
     keepSpecialist = false;
   }
   const reviewConfig: Config = {
@@ -650,7 +652,9 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
   const persistCapabilities: (() => Promise<void>)[] = [];
   const capabilityUsage: LlmUsage[] = [];
   for (const route of routes.values()) {
-    const guard = guards.byRoute.get(route.key)!;
+    // An unguarded route's host is not allowed; its targets were left out.
+    const guard = guards.byRoute.get(route.key);
+    if (!guard) continue;
     const capabilities = await prepareCapabilities({
       workspaceId: repo.connection.workspaceId,
       config: reviewConfig,
