@@ -630,11 +630,18 @@ describe("Findings page", () => {
     expect(screen.queryByRole("checkbox", { name: "Select Unused import flagged" })).not.toBeInTheDocument()
     expect(screen.queryByRole("region", { name: "Bulk actions" })).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole("checkbox", { name: "Select all findings on this page" }))
+    const tick = screen.getByRole("checkbox", { name: "Select SQL built from input" })
+    // A near miss on the checkbox (its cell) does not open the details.
+    await userEvent.click(tick.closest("td")!)
+    expect(screen.queryByRole("dialog", { name: "SQL built from input" })).not.toBeInTheDocument()
+    await userEvent.click(tick)
+    // Nor does ticking it.
+    expect(screen.queryByRole("dialog", { name: "SQL built from input" })).not.toBeInTheDocument()
+    expect(screen.getByRole("region", { name: "Bulk actions" })).toHaveTextContent("1 selected")
+    // The header adds the rest of the page's ignorable findings.
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all findings on this page that can be ignored" }))
     const bar = screen.getByRole("region", { name: "Bulk actions" })
     expect(bar).toHaveTextContent("2 selected")
-    // Ticking a row does not open its details.
-    expect(screen.queryByRole("dialog", { name: "SQL built from input" })).not.toBeInTheDocument()
 
     await userEvent.click(within(bar).getByRole("button", { name: "Ignore" }))
     const dialog = await screen.findByRole("dialog", { name: "Ignore 2 findings?" })
@@ -644,6 +651,25 @@ describe("Findings page", () => {
 
     await waitFor(() => expect(sent).toEqual({ ids: ["f-1", "f-2"], reason: "intentional" }))
     await waitFor(() => expect(screen.queryByRole("region", { name: "Bulk actions" })).not.toBeInTheDocument())
+  })
+
+  it("drops the selection when the filters change, even for rows still on screen", async () => {
+    const resolved = { ...finding, id: "f-2", state: "resolved" as const, title: "Old bug" }
+    mockApi({
+      "GET /api/findings?page=1&limit=10": page([finding, resolved]),
+      "GET /api/findings?state=open&page=1&limit=10": page([finding]),
+    })
+    renderWithProviders(<App />, { route: "/findings" })
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Select SQL built from input" }))
+    expect(screen.getByRole("region", { name: "Bulk actions" })).toHaveTextContent("1 selected")
+
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }))
+    await userEvent.click(screen.getByRole("combobox", { name: "State" }))
+    await userEvent.click(await screen.findByRole("option", { name: "Open" }))
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Old bug" })).toBeNull())
+    expect(screen.getByRole("checkbox", { name: "Select SQL built from input" })).not.toBeChecked()
+    expect(screen.queryByRole("region", { name: "Bulk actions" })).not.toBeInTheDocument()
   })
 
   it("asks why before ignoring a finding from its row menu", async () => {

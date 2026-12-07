@@ -181,7 +181,7 @@ export function FindingsTable({
                 checked={selection.pageChecked}
                 onCheckedChange={(checked) => selection.setPageSelected(checked === true)}
                 disabled={!selectable}
-                aria-label="Select all findings on this page"
+                aria-label="Select all findings on this page that can be ignored"
               />
             </TableHead>
           )}

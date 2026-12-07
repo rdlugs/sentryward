@@ -982,6 +982,18 @@ describe("POST /api/findings/bulk", () => {
     expect(res.status).toBe(404);
     expect((await byTitle(row!.title)).state).toBe("open");
 
+    // One foreign id among owned ones: the owned finding is not updated either.
+    const theirs = await createRepo(other.workspace.id, "other/app");
+    await sync(base, { repositoryId: theirs });
+    const foreign = await prisma.finding.findFirstOrThrow({ where: { repositoryId: theirs } });
+    const mixed = await request(app)
+      .post("/api/findings/bulk")
+      .set("Cookie", cookie)
+      .send({ ids: [row!.id, foreign.id] });
+    expect(mixed.status).toBe(404);
+    expect((await byTitle(row!.title)).state).toBe("open");
+    expect((await prisma.finding.findUniqueOrThrow({ where: { id: foreign.id } })).state).toBe("open");
+
     expect((await request(app).post("/api/findings/bulk").set("Cookie", cookie).send({ ids: [] })).status).toBe(400);
     const tooMany = Array.from({ length: 101 }, () => crypto.randomUUID());
     expect((await request(app).post("/api/findings/bulk").set("Cookie", cookie).send({ ids: tooMany })).status).toBe(400);
