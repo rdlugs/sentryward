@@ -27,7 +27,7 @@ import { clearCapabilities, endpointKey, listCapabilities, recordCapabilities } 
 import { probeModel } from "../services/llmProbe.ts";
 import { auditedGenerate, recordSpent } from "../services/llmAudit.ts";
 import { checkModel, connectionTarget, policyFor, targetOf, type LlmTarget } from "../services/privacyPolicy.ts";
-import { assertEmailAvailable, emailTaken, isUniqueViolation } from "../services/users.ts";
+import { assertEmailAvailable, emailTaken, isRecordNotFound, isUniqueViolation } from "../services/users.ts";
 import { personalWorkspaceConnections, releaseWorkspaces, removeWebhooksFor } from "../services/workspaces.ts";
 import { assertPasswordLogin, clearAuthCookie, publicUser, setAuthCookie } from "./auth.controller.ts";
 
@@ -343,6 +343,13 @@ export async function saveApiKey(req: Request, res: Response) {
   if (!provider || !PROVIDERS.includes(provider)) {
     throw new HttpError(400, "Validation failed", { provider: ["Choose a provider"] });
   }
+  // A provider id as a name means that provider's own connection: the list
+  // shows a card for each provider none of whose saved rows has it, and the
+  // config page labels it with the provider. Rows saved before this check
+  // keep their name.
+  if (!previous && PROVIDERS.includes(name as ProviderName) && name !== provider) {
+    throw new HttpError(400, "Validation failed", { name: [`That name is reserved for the ${name} provider`] });
+  }
   const apiKey = input.apiKey || undefined;
   if (provider !== "ollama" && (!apiKey || apiKey.length < 8)) {
     throw new HttpError(400, "Validation failed", { apiKey: ["That does not look like an API key"] });
@@ -368,6 +375,8 @@ export async function saveApiKey(req: Request, res: Response) {
     if (isUniqueViolation(error)) {
       throw new HttpError(409, "Validation failed", { name: [`A connection named ${name} already exists`] });
     }
+    // Another request deleted it while the provider was checking the key.
+    if (isRecordNotFound(error)) throw new HttpError(404, NOT_FOUND);
     throw error;
   }
   // Capabilities are kept per provider and host, not per connection, so a
@@ -387,8 +396,18 @@ export async function deleteApiKey(req: Request, res: Response) {
   if (count === 0 || !credential) {
     throw new HttpError(404, NOT_FOUND);
   }
+  // Capabilities are kept per host (per provider on official APIs), so they
+  // stay while another connection still reaches the same one: its results are
+  // still true.
   if (PROVIDERS.includes(credential.provider as ProviderName)) {
-    await clearCapabilities(req.workspaceId!, credential.provider as ProviderName, credential.baseUrl);
+    const sharing = await prisma.llmCredential.count({
+      where: credential.baseUrl
+        ? { workspaceId: req.workspaceId, baseUrl: credential.baseUrl }
+        : { workspaceId: req.workspaceId, provider: credential.provider, baseUrl: null },
+    });
+    if (sharing === 0) {
+      await clearCapabilities(req.workspaceId!, credential.provider as ProviderName, credential.baseUrl);
+    }
   }
   res.status(204).end();
 }

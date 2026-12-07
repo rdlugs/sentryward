@@ -293,7 +293,7 @@ const FLAG_INFO: Record<FlagName, { label: string; description: ReactNode; cost?
 // provider (every connection saved before names existed), else the name.
 function connectionLabel(name: string | null) {
   if (!name) return "not configured"
-  return name in LLM_PROVIDERS ? LLM_PROVIDERS[name as LlmProviderName].label : name
+  return Object.hasOwn(LLM_PROVIDERS, name) ? LLM_PROVIDERS[name as LlmProviderName].label : name
 }
 
 function configuredConnectionLabel(llm: EffectiveConfig["llm"]) {

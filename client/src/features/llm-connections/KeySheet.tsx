@@ -39,6 +39,13 @@ function keySchema(provider: LlmProvider, customHost: boolean, taken?: string[])
         })
       } else if (taken?.includes(value.name) || (taken && value.name === "order")) {
         context.addIssue({ code: "custom", path: ["name"], message: "That name is already used" })
+      } else if (taken && Object.hasOwn(LLM_PROVIDERS, value.name) && value.name !== provider) {
+        // A provider id as a name means that provider's own connection.
+        context.addIssue({
+          code: "custom",
+          path: ["name"],
+          message: `That name is reserved for the ${value.name} provider`,
+        })
       }
       if (provider !== "ollama" && value.apiKey.length < 8) {
         context.addIssue({ code: "custom", path: ["apiKey"], message: "That does not look like an API key" })

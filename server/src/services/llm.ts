@@ -74,10 +74,11 @@ function decryptStoredKey(name: string, encryptedKey: string): { apiKey?: string
 // `keys` is each provider's key for calls that name no connection of their
 // own: the server's, unless the workspace stored one. With several
 // connections of a provider, the one named after it (the connection saved
-// before names existed) or else the oldest supplies it.
+// before names existed) or else the oldest supplies it. `keyErrors` holds why
+// a provider has no such key when the connection named after it can't be read.
 export async function llmCredentialsFor(
   workspaceId: string,
-): Promise<{ keys: ApiKeys; connections: StoredLlmConnections }> {
+): Promise<{ keys: ApiKeys; connections: StoredLlmConnections; keyErrors: Partial<Record<ProviderName, string>> }> {
   const stored = await prisma.llmCredential.findMany({ where: { workspaceId }, orderBy: { createdAt: "asc" } });
   const keys: ApiKeys = { ...ENV_KEYS };
   const connections: StoredLlmConnections = {};
@@ -99,5 +100,16 @@ export async function llmCredentialsFor(
       keyFrom[provider] = credential.name;
     }
   }
-  return { keys, connections };
+  // The connection named after its provider is the one that key always came
+  // from, so when it can't be read the calls relying on it fail rather than
+  // bill to a sibling's key or the server's.
+  const keyErrors: Partial<Record<ProviderName, string>> = {};
+  for (const provider of PROVIDERS) {
+    const error = Object.hasOwn(connections, provider) ? connections[provider]!.error : undefined;
+    if (error) {
+      delete keys[provider];
+      keyErrors[provider] = error;
+    }
+  }
+  return { keys, connections, keyErrors };
 }

@@ -10,12 +10,21 @@ import {
   type Endpoint,
   type ModelTarget,
   type ProviderBaseUrls,
+  type ProviderName,
 } from "../review/llm/providers.ts";
-import type { StoredLlmConnections } from "../services/llm.ts";
+import type { StoredLlmConnection, StoredLlmConnections } from "../services/llm.ts";
 
 export interface LlmCredentials {
   keys: ApiKeys;
   connections: StoredLlmConnections;
+  // Why a provider has no key in `keys` although the workspace saved one.
+  keyErrors?: Partial<Record<ProviderName, string>>;
+}
+
+// Names come from config files, so a name such as "constructor" must not
+// reach Object.prototype.
+function connectionNamed(connections: StoredLlmConnections, name: string): StoredLlmConnection | undefined {
+  return Object.hasOwn(connections, name) ? connections[name] : undefined;
 }
 
 // Where the calls of one connection go, with which keys. Each route gets its
@@ -84,7 +93,7 @@ export function resolveRoutes(
   const unusable = (target: ModelTarget): string | undefined => {
     const route = routeFor(routeKey(target));
     if (typeof route === "string") return route;
-    const official = target.connection ? credentials.connections[target.connection] : undefined;
+    const official = target.connection ? connectionNamed(credentials.connections, target.connection) : undefined;
     if (official && !official.baseUrl && providerOf(target.model) !== official.provider) {
       return `The ${target.connection} LLM connection uses its official API and cannot run model ${target.model}`;
     }
@@ -131,9 +140,9 @@ function lowerFirst(reason: string): string {
 }
 
 function buildRoute(config: Config, key: string, credentials: LlmCredentials): LlmRoute | string {
-  const { keys, connections } = credentials;
+  const { keys, connections, keyErrors } = credentials;
   if (key) {
-    const selected = connections[key];
+    const selected = connectionNamed(connections, key);
     if (!selected) return `The selected ${key} LLM connection no longer exists: configure it in settings`;
     if (selected.error) return selected.error;
     if (selected.baseUrl) {
@@ -147,6 +156,8 @@ function buildRoute(config: Config, key: string, credentials: LlmCredentials): L
   const { baseUrl, endpointKey } = config.llm;
   if (baseUrl) {
     // Compatibility for settings saved before connections were referenced live.
+    const keyError = endpointKey ? keyErrors?.[endpointKey] : undefined;
+    if (keyError) return keyError;
     if (endpointKey && !keys[endpointKey]) {
       return `No API key for ${endpointKey}: store one in settings or configure it on the server`;
     }

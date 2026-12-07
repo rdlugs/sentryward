@@ -314,6 +314,59 @@ describe("named LLM connections", () => {
     expect((await request(app).delete("/api/settings/api-keys/openai-proxy").set("Cookie", cookie)).status).toBe(204);
     expect(await prisma.llmCredential.count({ where: { workspaceId } })).toBe(0);
   });
+
+  it("keeps a provider id as a name for that provider's own connection", async () => {
+    okFetch();
+    expect((await save("openai", { provider: "anthropic", apiKey: "sk-ant-11111" })).body.errors).toEqual({
+      name: ["That name is reserved for the openai provider"],
+    });
+    expect((await save("openai", { provider: "openai", apiKey: "sk-openai-1111" })).status).toBe(200);
+    expect(await prisma.llmCredential.count({ where: { workspaceId } })).toBe(1);
+  });
+
+  it("answers 404 when the connection is deleted while its key is being checked", async () => {
+    okFetch();
+    await save("openai-2", { provider: "openai", apiKey: "sk-openai-1111" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await prisma.llmCredential.deleteMany({ where: { workspaceId, name: "openai-2" } });
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }),
+    );
+
+    const res = await save("openai-2", { apiKey: "sk-openai-2222" });
+    expect(res.status).toBe(404);
+  });
+
+  it("keeps capabilities on removal while another connection reaches the same host", async () => {
+    okFetch();
+    await save("openai", { apiKey: "sk-openai-1111" });
+    await save("openai-2", { provider: "openai", apiKey: "sk-openai-2222" });
+    await prisma.llmCapability.create({
+      data: { workspaceId, provider: "openai", endpoint: "", model: "openai/gpt-x", source: "probe", tools: true },
+    });
+    const remove = (name: string) => request(app).delete(`/api/settings/api-keys/${name}`).set("Cookie", cookie);
+
+    expect((await remove("openai-2")).status).toBe(204);
+    expect(await prisma.llmCapability.count({ where: { workspaceId } })).toBe(1);
+    expect((await remove("openai")).status).toBe(204);
+    expect(await prisma.llmCapability.count({ where: { workspaceId } })).toBe(0);
+  });
+
+  it("does not let a sibling's key stand in for an unreadable provider-named connection", async () => {
+    await prisma.llmCredential.createMany({
+      data: [
+        { workspaceId, name: "openai", provider: "openai", encryptedKey: encryptWithOtherKey("sk-openai-old-1") },
+        { workspaceId, name: "openai-2", provider: "openai", encryptedKey: encrypt("sk-openai-2222") },
+      ],
+    });
+
+    const credentials = await llmCredentialsFor(workspaceId);
+    expect(credentials.keys.openai).toBeUndefined();
+    expect(credentials.keyErrors.openai).toMatch("The stored openai API key can't be decrypted");
+    expect(credentials.connections["openai-2"]!.apiKey).toBe("sk-openai-2222");
+  });
 });
 
 describe("PUT /api/settings/api-keys/order", () => {

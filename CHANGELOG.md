@@ -64,6 +64,18 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 - An empty per-purpose model (PR summary, verification, deep review
   specialist) said it would use the default model. It now names the model
   the scope actually runs, unsaved edits included.
+- A new LLM connection can no longer be named after another provider (an
+  Anthropic connection named `openai`), which listed two `openai` entries and
+  labelled it OpenAI. A provider id is kept for that provider's own
+  connection, on the server and in the Add connection sheet.
+- When the connection named after a provider can't be decrypted, settings
+  saved with the legacy endpoint fields fail with the decrypt error again,
+  instead of quietly using another connection's key or the server's.
+- Removing an LLM connection keeps the detected model capabilities while
+  another connection still reaches the same host.
+- Saving a connection that another admin removes mid-save answers 404
+  instead of 500, and a connection name such as `constructor` is no longer
+  read from built-in object properties.
 
 ## [0.5.0] - 2026-12-04
 

@@ -204,6 +204,11 @@ describe("LLM Connections page", () => {
     await userEvent.type(within(sheet).getByLabelText("OpenAI API key"), "sk-proxy-9999")
     await userEvent.click(within(sheet).getByRole("button", { name: "Check and save" }))
     expect(await within(sheet).findByText("That name is already used")).toBeInTheDocument()
+    // Another provider's id is kept for that provider's own connection.
+    await userEvent.clear(name)
+    await userEvent.type(name, "anthropic")
+    await userEvent.click(within(sheet).getByRole("button", { name: "Check and save" }))
+    expect(await within(sheet).findByText("That name is reserved for the anthropic provider")).toBeInTheDocument()
 
     await userEvent.clear(name)
     await userEvent.type(name, "proxy")

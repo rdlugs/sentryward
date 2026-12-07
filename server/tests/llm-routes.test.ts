@@ -61,6 +61,8 @@ describe("resolveRoutes", () => {
       resolveRoutes(config, primaryOf(config), credentials);
     };
     expect(fail({ connection: "gone" })).toThrow("The selected gone LLM connection no longer exists");
+    // A name on Object.prototype is not a connection either.
+    expect(fail({ connection: "constructor" })).toThrow("The selected constructor LLM connection no longer exists");
     expect(fail({ model: "openai/gpt-5", connection: "broken" })).toThrow("The stored broken API key can't be decrypted");
     expect(fail({ model: "openai/gpt-5", connection: "anthropic-team" })).toThrow(
       "The anthropic-team LLM connection uses its official API and cannot run model openai/gpt-5",
@@ -106,6 +108,14 @@ describe("resolveRoutes", () => {
       endpoint: { baseUrl: "http://llm.internal/v1", apiKey: "env-anthropic" },
       baseUrls: {},
     });
+  });
+
+  it("fails the legacy endpoint with the decrypt error when its provider's own connection can't be read", () => {
+    const config = withLlm({ baseUrl: "http://llm.internal/v1", endpointKey: "openai" });
+    const error = "The stored openai API key can't be decrypted; re-enter it in Settings > API keys";
+    expect(() => resolveRoutes(config, primaryOf(config), { ...credentials, keyErrors: { openai: error } })).toThrow(
+      error,
+    );
   });
 });
 
