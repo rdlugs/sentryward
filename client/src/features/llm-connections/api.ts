@@ -15,7 +15,16 @@ export const STATUS_LABELS: Record<LlmConnectionStatus, string> = {
   blocked: "Blocked by policy",
 }
 
+// The server's rule for connection names (review/config/schema.ts).
+export const CONNECTION_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/
+
+// A saved connection, or (stored false, named after its provider) the card of
+// a provider with no saved connection. Configs refer to a connection by its
+// name; a workspace may save several of one provider (two OpenAI-compatible
+// hosts, say), and the one saved first is usually named after the provider.
 export interface ApiKey {
+  id: string | null
+  name: string
   provider: LlmProvider
   stored: boolean
   last4: string | null
@@ -35,51 +44,51 @@ export function useApiKeys() {
   })
 }
 
-function apiKeyStatusQuery(provider: LlmProvider) {
+function apiKeyStatusQuery(name: string) {
   return {
-    queryKey: [...API_KEYS_QUERY_KEY, provider, "status"],
-    queryFn: () => api<{ status: LlmConnectionStatus }>(`/settings/api-keys/${provider}/status`),
+    queryKey: [...API_KEYS_QUERY_KEY, name, "status"],
+    queryFn: () => api<{ status: LlmConnectionStatus }>(`/settings/api-keys/${name}/status`),
     staleTime: 60_000,
     retry: false,
   }
 }
 
-// Each provider is checked independently so one slow host does not delay the
-// other badges. Undefined means its request is still in progress. With live
-// off, only a check some page already ran is read, since each one calls the
-// provider.
+// Each connection is checked independently so one slow host does not delay
+// the other badges. Keyed by connection name; undefined means its request is
+// still in progress. With live off, only a check some page already ran is
+// read, since each one calls the provider.
 export function useApiKeyStatuses(
   keys: ApiKey[],
   { live = true }: { live?: boolean } = {},
-): Partial<Record<LlmProvider, LlmConnectionStatus | undefined>> {
+): Partial<Record<string, LlmConnectionStatus | undefined>> {
   return useQueries({
-    queries: keys.map((key) => ({ ...apiKeyStatusQuery(key.provider), enabled: live })),
+    queries: keys.map((key) => ({ ...apiKeyStatusQuery(key.name), enabled: live })),
     combine: (results) =>
       Object.fromEntries(
         results.map((result, index) => [
-          keys[index]!.provider,
+          keys[index]!.name,
           result.isError ? "unreachable" : result.data?.status,
         ]),
       ),
   })
 }
 
-// One provider's check, for a card or details sheet that shows when it last ran
-// and can run it again. Shares its cache entry with useApiKeyStatuses.
-export function useApiKeyStatus(provider: LlmProvider, { enabled = true }: { enabled?: boolean } = {}) {
-  const query = useQuery({ ...apiKeyStatusQuery(provider), enabled })
+// One connection's check, for a card or details sheet that shows when it last
+// ran and can run it again. Shares its cache entry with useApiKeyStatuses.
+export function useApiKeyStatus(name: string, { enabled = true }: { enabled?: boolean } = {}) {
+  const query = useQuery({ ...apiKeyStatusQuery(name), enabled })
   const status: LlmConnectionStatus | undefined = query.isError ? "unreachable" : query.data?.status
   const checkedAt = Math.max(query.dataUpdatedAt, query.errorUpdatedAt) || null
   return { status, checkedAt, isFetching: query.isFetching, refetch: query.refetch }
 }
 
-// Feeds the model pickers. Saving or deleting a key invalidates the api-keys
-// prefix, so a changed connection lists afresh.
-export function useLlmModels(provider: LlmProvider | null) {
+// Feeds the model pickers, one connection's list each. Saving or deleting a
+// key invalidates the api-keys prefix, so a changed connection lists afresh.
+export function useLlmModels(name: string | null) {
   return useQuery({
-    queryKey: [...API_KEYS_QUERY_KEY, provider, "models"],
-    queryFn: () => api<{ models: string[] }>(`/settings/api-keys/${provider}/models`),
-    enabled: Boolean(provider),
+    queryKey: [...API_KEYS_QUERY_KEY, name, "models"],
+    queryFn: () => api<{ models: string[] }>(`/settings/api-keys/${name}/models`),
+    enabled: Boolean(name),
     staleTime: 5 * 60_000,
     retry: false,
   })
@@ -111,11 +120,11 @@ export type ModelTestResult =
     }
   | { ok: false; reason: "revoked" | "model" | "unreachable" | "output"; message: string }
 
-export function useLlmCapabilities(provider: LlmProvider | null) {
+export function useLlmCapabilities(name: string | null) {
   return useQuery({
-    queryKey: [...API_KEYS_QUERY_KEY, provider, "capabilities"],
-    queryFn: () => api<{ capabilities: ModelCapability[] }>(`/settings/api-keys/${provider}/capabilities`),
-    enabled: Boolean(provider),
+    queryKey: [...API_KEYS_QUERY_KEY, name, "capabilities"],
+    queryFn: () => api<{ capabilities: ModelCapability[] }>(`/settings/api-keys/${name}/capabilities`),
+    enabled: Boolean(name),
   })
 }
 
@@ -124,23 +133,35 @@ export function useLlmCapabilities(provider: LlmProvider | null) {
 export function useTestLlmModel() {
   const queryClient = useQueryClient()
   return useMutation({
-    onSuccess: (_data, { provider }) =>
-      queryClient.invalidateQueries({ queryKey: [...API_KEYS_QUERY_KEY, provider, "capabilities"] }),
-    mutationFn: ({ provider, model }: { provider: LlmProvider; model: string }) =>
-      api<{ result: ModelTestResult }>(`/settings/api-keys/${provider}/test`, {
+    onSuccess: (_data, { name }) =>
+      queryClient.invalidateQueries({ queryKey: [...API_KEYS_QUERY_KEY, name, "capabilities"] }),
+    mutationFn: ({ name, model }: { name: string; model: string }) =>
+      api<{ result: ModelTestResult }>(`/settings/api-keys/${name}/test`, {
         method: "POST",
         body: JSON.stringify({ model }),
       }),
   })
 }
 
+// Creates the connection when `name` is new (then `provider` says what it
+// is), otherwise replaces its key and host.
 export function useSaveApiKey() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ provider, apiKey, baseUrl }: { provider: LlmProvider; apiKey?: string; baseUrl?: string }) =>
-      api<{ key: ApiKey }>(`/settings/api-keys/${provider}`, {
+    mutationFn: ({
+      name,
+      provider,
+      apiKey,
+      baseUrl,
+    }: {
+      name: string
+      provider?: LlmProvider
+      apiKey?: string
+      baseUrl?: string
+    }) =>
+      api<{ key: ApiKey }>(`/settings/api-keys/${name}`, {
         method: "PUT",
-        body: JSON.stringify({ apiKey: apiKey || undefined, baseUrl }),
+        body: JSON.stringify({ provider, apiKey: apiKey || undefined, baseUrl }),
       }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: API_KEYS_QUERY_KEY }),
   })
@@ -149,7 +170,7 @@ export function useSaveApiKey() {
 export function useDeleteApiKey() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (provider: LlmProvider) => api<void>(`/settings/api-keys/${provider}`, { method: "DELETE" }),
+    mutationFn: (name: string) => api<void>(`/settings/api-keys/${name}`, { method: "DELETE" }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: API_KEYS_QUERY_KEY }),
   })
 }

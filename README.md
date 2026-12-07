@@ -1479,11 +1479,37 @@ can inherit it or select another saved connection. The selection is a live
 reference, so replacing its key or changing its custom host updates every
 configuration that uses it.
 
+**Named connections.** Each connection has a name: a lowercase slug (letters,
+digits and hyphens, up to 40 characters), unique in the workspace and fixed once
+created. A workspace can store several connections of one provider, say two
+OpenAI-compatible hosts or two Anthropic keys billed to different teams.
+Connections saved before names existed are named after their provider
+(`anthropic`, `openai`, ...), so existing settings keep working.
+
+**A connection per model.** Every model on the LLM tab has its own connection
+picker: the primary model, each fallback, the PR summary, verification and the
+deep review specialist models. They start on the primary connection. Each
+picker's model suggestions, capability hints and the "can only run" warning come
+from that model's own connection, and the worker sends each model call to it.
+A fallback on another connection takes over when the primary one fails, so a
+proxy can be the primary with the official API as its fallback. A connection
+that is gone or cannot run its model fails the review when a required model
+uses it; a fallback or the deep review specialist on it is skipped with a
+warning instead.
+
+**In `.sentryward.yaml`.** A repository file or repository settings can pick a
+saved connection per model by name (`connection`, `walkthrough_connection`,
+`verify_connection`, `specialist_connection`, and `{ model, connection }`
+fallback entries), but never define one: hosts and keys exist only in LLM
+Connections. A name the workspace has no connection for is shown as a warning in
+the configuration preview. Each connection field shows where its value comes
+from, like any other setting.
+
 **Custom hosts.** A connection with a custom host sends every model call to that
 compatible proxy. The model's provider prefix still picks the request format
 (`openai/` uses chat completions), and the rest of the id is passed through as
 is, slashes and parentheses included. Without a custom host, every configured
-model must use the selected connection's provider.
+model on that connection must use its provider.
 
 For example, to use an OpenAI-compatible router such as 9router: save its key
 and host under OpenAI in LLM Connections, select the OpenAI connection in Review
@@ -1603,8 +1629,9 @@ provider's options, by a model that thinks by itself, or not at all) and whether
 
 Choose **Capabilities** in a connection's actions menu to see what was found.
 When detection is wrong, set **Thinking support** and **Tool support** in Review
-settings > LLM. Like endpoints, these settings exist only in the dashboard: a
-repository file cannot change how credentials and endpoints are used.
+settings > LLM; they apply to every connection. Like endpoints, these settings
+exist only in the dashboard: a repository file cannot change how credentials
+and endpoints are used.
 
 ### Thinking and agentic context
 
@@ -1860,10 +1887,14 @@ noted in the comments.
 profile: balanced
 llm:
   model: anthropic/claude-sonnet-5-5   # provider/model: anthropic, openai, google or ollama
-  fallback_models: []
+  connection: openai-proxy  # example: a saved connection, by name; the dashboard's when omitted
+  fallback_models: []       # e.g. [openai/gpt-5-mini, { model: anthropic/claude-sonnet-5-5, connection: anthropic }]
   walkthrough_model: null   # model for the PR summary; null uses model
   verify_model: null        # model for review.verify; null uses model (fallbacks are shared)
   specialist_model: null    # model for deep review specialists; null uses model
+  walkthrough_connection: null  # connection for the PR summary; null uses connection
+  verify_connection: null       # connection for review.verify; null uses connection
+  specialist_connection: null   # connection for deep review specialists; null uses connection
   temperature: 0.2
   max_tokens: 8000
   thinking: off             # off | low | medium | high: reasoning budget for review passes
@@ -2610,13 +2641,14 @@ Workspace owners and admins only. See [Rule suggestions](#rule-suggestions).
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/api/settings/api-keys` | Every LLM provider, with whether the workspace stored a credential, its key's last four characters, its custom host, whether the server has a key of its own and whether the privacy policy blocks the provider or host (`blocked`) |
-| PUT    | `/api/settings/api-keys/:provider` | Workspace admins: `{ apiKey?, baseUrl? }`, verifies the credential with the provider and stores the key encrypted |
-| DELETE | `/api/settings/api-keys/:provider` | Workspace admins: removes the stored credential |
-| GET    | `/api/settings/api-keys/:provider/status` | `{ status }`: `active`, `revoked` when the provider rejects the key, or `unreachable` |
-| GET    | `/api/settings/api-keys/:provider/models` | The model ids the connection lists, prefixed with its provider; 400 when the host rejects the key or is down |
-| POST   | `/api/settings/api-keys/:provider/test` | `{ model }`, runs one minimal generation with the stored credential (see below) |
-| GET    | `/api/settings/api-keys/:provider/capabilities` | `{ capabilities }` per model reached through the connection (see below) |
+| GET    | `/api/settings/api-keys` | The workspace's LLM connections (`id`, `name`, `provider`), each with its key's last four characters, its custom host, whether the server has a key of its own and whether the privacy policy blocks the provider or host (`blocked`), then an unsaved entry named after each provider that has none |
+| PUT    | `/api/settings/api-keys/order` | Workspace admins: `{ names }`, the order to list connections in |
+| PUT    | `/api/settings/api-keys/:name` | Workspace admins: `{ provider?, apiKey?, baseUrl? }`, creates or updates the connection named `:name`, verifies the credential with the provider and stores the key encrypted. `provider` is required to create one under a name that is not a provider id, and a connection's provider cannot change |
+| DELETE | `/api/settings/api-keys/:name` | Workspace admins: removes the stored connection |
+| GET    | `/api/settings/api-keys/:name/status` | `{ status }`: `active`, `revoked` when the provider rejects the key, or `unreachable` |
+| GET    | `/api/settings/api-keys/:name/models` | The model ids the connection lists, prefixed with its provider; 400 when the host rejects the key or is down |
+| POST   | `/api/settings/api-keys/:name/test` | `{ model }`, runs one minimal generation with the stored credential (see below) |
+| GET    | `/api/settings/api-keys/:name/capabilities` | `{ capabilities }` per model reached through the connection (see below) |
 | GET    | `/api/settings/model-prices` | `{ prices, models }`: the workspace's own model prices and the models its reviews called (see below) |
 | GET    | `/api/settings/model-prices/lookup?model=` | `{ model, price, builtIn }`: the price a review of `model` gets now (workspace prices included) and its built-in price; `null` when unknown |
 | PUT    | `/api/settings/model-prices` | Workspace admins: `{ model, input, output, cached?, cacheWrite?, reasoning? }`, saves (or replaces) the price for `model`; applies to reviews from then on |

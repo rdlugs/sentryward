@@ -98,6 +98,26 @@ export function withLegacyTriggers<T extends ConfigOverride>(layer: T): T {
   return layer;
 }
 
+const PURPOSE_PAIRS = [
+  ["walkthroughModel", "walkthroughConnection"],
+  ["verifyModel", "verifyConnection"],
+  ["specialistModel", "specialistConnection"],
+] as const;
+
+// A repository file or trigger that picks a purpose's model without its
+// connection means that model on the primary connection, not on whatever
+// connection a dashboard layer chose for the model it replaces (often another
+// provider's official API, which would fail the job). Dashboard layers keep
+// inheriting: their form offers "inherit" for the connection on its own and
+// shows the connection each model will run on.
+export function withPairedConnections<T extends ConfigOverride>(layer: T): T {
+  const llm = layer.llm;
+  if (!llm) return layer;
+  const missing = PURPOSE_PAIRS.filter(([model, connection]) => llm[model] !== undefined && llm[connection] === undefined);
+  if (missing.length === 0) return layer;
+  return { ...layer, llm: { ...llm, ...Object.fromEntries(missing.map(([, connection]) => [connection, null])) } };
+}
+
 const LAYER_LABELS: Record<LayerName, string> = {
   default: "the defaults",
   profile: "the profile",
@@ -198,7 +218,9 @@ export function resolveConfig(layers: ConfigLayers): ResolvedConfig {
 
   const stack: [LayerName, DashboardOverride][] = [["profile", { ...PROFILES[profile], profile }]];
   for (const [name, layer] of ordered) {
-    if (layer) stack.push([name, withLegacyTriggers(layer)]);
+    if (!layer) continue;
+    const legacy = withLegacyTriggers(layer);
+    stack.push([name, DASHBOARD_LAYERS.has(name) ? legacy : withPairedConnections(legacy)]);
   }
   for (const [name, layer] of stack) {
     merged = merge(merged, withoutCombined(layer) as Plain);

@@ -7,6 +7,7 @@ import {
   errorMessage,
   modelChain,
   type ApiKeys,
+  type ModelTarget,
   type Endpoint,
   type ProviderBaseUrls,
 } from "../review/llm/providers.ts";
@@ -17,7 +18,7 @@ export type Probe = typeof probeModel;
 
 // What this review needs to know about its models: thinking when it asks for
 // it, tools when its passes are agentic. Nothing else is worth a probe.
-function needs(config: Config) {
+export function needs(config: Config) {
   const verifyLevel = config.llm.verifyThinking ?? config.llm.thinking;
   return {
     thinking: config.llm.thinking !== "off" || (verifies(config) && verifyLevel !== "off"),
@@ -25,12 +26,22 @@ function needs(config: Config) {
   };
 }
 
-// The capability ledger a review runs with, after probing each model it needs
-// an answer for and has none (the first time a model is used on an endpoint).
-// A probe that fails is a warning: the call itself falls back at runtime.
+// The targets whose capabilities a review may depend on: its passes' and
+// verification's chains, and the deep review specialists', which run on their
+// own model when one is set, with the review's thinking and context.
+export function capabilityTargets(config: Config): ModelTarget[] {
+  const specialists = config.review.deep.enabled !== false ? modelChain(config.llm, "specialist") : [];
+  return [...modelChain(config.llm, "review"), ...modelChain(config.llm, "verify"), ...specialists];
+}
+
+// The capability ledger one connection of a review runs with, after probing
+// each of `models` (the ones the review may send there) it needs an answer for
+// and has none (the first time a model is used on an endpoint). A probe that
+// fails is a warning: the call itself falls back at runtime.
 export async function prepareCapabilities(input: {
   workspaceId: string;
   config: Config;
+  models: string[];
   keys: ApiKeys;
   endpoint: Endpoint | undefined;
   baseUrls: ProviderBaseUrls;
@@ -43,11 +54,7 @@ export async function prepareCapabilities(input: {
   const usage: LlmUsage[] = [];
   const wanted = needs(config);
   if (wanted.thinking || wanted.tools) {
-    // Deep review specialists run on their own model when one is set, with
-    // the review's thinking and context.
-    const specialists = config.review.deep.enabled !== false ? modelChain(config.llm, "specialist") : [];
-    const models = [...new Set([...modelChain(config.llm, "review"), ...modelChain(config.llm, "verify"), ...specialists])];
-    const unknown = models.filter((model) => {
+    const unknown = [...new Set(input.models)].filter((model) => {
       if (stored.known(model)) return false;
       const caps = effectiveCapabilities(model, {
         native: !where(model).endpoint,

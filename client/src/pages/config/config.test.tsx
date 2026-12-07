@@ -163,7 +163,7 @@ async function selectConnectionOnLlmTab() {
 
 async function selectOpenAiConnection() {
   await userEvent.click(screen.getByRole("combobox", { name: "LLM connection" }))
-  await userEvent.click(screen.getByRole("option", { name: /OpenAI/ }))
+  await userEvent.click(screen.getByRole("option", { name: /^OpenAI/ }))
 }
 
 const GLOBAL_SCOPE = /The global config applies to every repository/
@@ -225,10 +225,10 @@ const globalRoutes = (extra: Record<string, unknown> = {}) => ({
   "GET /api/repos": { repos: [] },
   "GET /api/settings/api-keys": {
     keys: [
-      { provider: "anthropic", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: true },
-      { provider: "openai", stored: true, last4: "9rtr", undecryptable: false, baseUrl: null, updatedAt: "2026-10-04T00:00:00Z", serverDefault: false },
-      { provider: "google", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
-      { provider: "ollama", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
+      { id: null, name: "anthropic", provider: "anthropic", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: true },
+      { id: null, name: "openai", provider: "openai", stored: true, last4: "9rtr", undecryptable: false, baseUrl: null, updatedAt: "2026-10-04T00:00:00Z", serverDefault: false },
+      { id: null, name: "google", provider: "google", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
+      { id: null, name: "ollama", provider: "ollama", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
     ],
   },
   "GET /api/settings/api-keys/openai/status": { status: "active" },
@@ -792,10 +792,10 @@ describe("Configuration page", { timeout: 20_000 }, () => {
       globalRoutes({
         "GET /api/settings/api-keys": {
           keys: [
-            { provider: "anthropic", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: true },
-            { provider: "openai", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
-            { provider: "google", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
-            { provider: "ollama", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
+            { id: null, name: "anthropic", provider: "anthropic", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: true },
+            { id: null, name: "openai", provider: "openai", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
+            { id: null, name: "google", provider: "google", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
+            { id: null, name: "ollama", provider: "ollama", stored: false, last4: null, undecryptable: false, baseUrl: null, updatedAt: null, serverDefault: false },
           ],
         },
       }),
@@ -1288,6 +1288,28 @@ describe("Configuration page", { timeout: 20_000 }, () => {
     expect(tag).toHaveTextContent(".sentryward.yml")
   })
 
+  it("shows and locks a model's connection the repository file names", async () => {
+    mockApi(
+      globalRoutes({
+        "GET /api/repos": { repos: [repo("r1", "team/web", { followGlobal: false })] },
+        "GET /api/repos/r1/config": {
+          ref: "main",
+          repoFile: ".sentryward.yml",
+          warnings: [],
+          config: { ...effective, llm: { ...effective.llm, specialistConnection: "openai" } },
+          sources: { "llm.specialistConnection": "repoFile" },
+        },
+      }),
+    )
+    renderWithProviders(<App />, { route: "/configuration?repo=r1&tab=llm" })
+
+    const picker = await screen.findByRole("combobox", { name: "Deep review specialist model connection" })
+    await waitFor(() => expect(picker).toBeDisabled())
+    expect(screen.getByText("Effective: OpenAI")).toBeInTheDocument()
+    expect(screen.getByLabelText("Set in .sentryward.yml, which wins over these settings")).toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "Verification model connection" })).toBeEnabled()
+  })
+
   it("greys out the verification and walkthrough models when the repository file turns their feature off", async () => {
     mockApi(
       globalRoutes({
@@ -1509,6 +1531,93 @@ describe("Model pickers", () => {
     await userEvent.type(screen.getByLabelText("Model"), "anthropic/claude-sonnet-5-5")
 
     expect(screen.getByText("The OpenAI connection can only run openai/... models.")).toBeInTheDocument()
+  })
+
+  describe("a connection per model", () => {
+    const proxy = {
+      id: "c2",
+      name: "proxy",
+      provider: "openai",
+      stored: true,
+      last4: "7777",
+      undecryptable: false,
+      baseUrl: "https://proxy.example/v1",
+      updatedAt: "2026-10-05T00:00:00Z",
+      serverDefault: false,
+    }
+    const withProxy = (extra: Record<string, unknown> = {}) => {
+      const routes = globalRoutes(extra)
+      const keys = (routes["GET /api/settings/api-keys"] as { keys: object[] }).keys
+      return {
+        ...routes,
+        "GET /api/settings/api-keys": { keys: [...keys, proxy] },
+        "GET /api/settings/api-keys/proxy/status": { status: "active" },
+        "GET /api/settings/api-keys/proxy/models": { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-5"] },
+        ...openAiModels,
+        ...extra,
+      }
+    }
+
+    it("lists each field's own connection's models and saves the connection beside the model", async () => {
+      let body: { settings: { llm: Record<string, unknown> } } | undefined
+      mockApi(
+        withProxy({
+          "PUT /api/config/global": (init?: RequestInit) => {
+            body = JSON.parse(String(init?.body))
+            return jsonResponse(200, globalConfig())
+          },
+        }),
+      )
+      renderWithProviders(<App />, { route: "/configuration" })
+
+      await screen.findByText("Effective: anthropic/claude-sonnet-5-5")
+      await selectOpenAiConnection()
+      await userEvent.type(screen.getByLabelText("Model"), "openai/gpt-5")
+
+      // A fallback starts on the primary connection and lists its models.
+      await userEvent.click(screen.getByRole("button", { name: "Add fallback model" }))
+      await userEvent.click(screen.getByRole("button", { name: "Choose Fallback model 1 from the connection" }))
+      expect(await screen.findByRole("option", { name: "openai/gpt-5-mini" })).toBeInTheDocument()
+      await userEvent.keyboard("{Escape}")
+
+      // On the proxy it lists the proxy's models, which may be another provider's.
+      await userEvent.click(screen.getByRole("combobox", { name: "Fallback model 1 connection" }))
+      await userEvent.click(await screen.findByRole("option", { name: /^proxy/ }))
+      await userEvent.click(screen.getByRole("button", { name: "Choose Fallback model 1 from the connection" }))
+      await userEvent.click(await screen.findByRole("option", { name: "anthropic/claude-sonnet-5-5" }))
+      expect(screen.getByLabelText("Fallback model 1")).toHaveValue("anthropic/claude-sonnet-5-5")
+      // A custom host may serve any provider's models.
+      expect(screen.queryByText(/can only run/)).not.toBeInTheDocument()
+
+      await userEvent.click(screen.getByRole("combobox", { name: "Deep review specialist model connection" }))
+      await userEvent.click(await screen.findByRole("option", { name: /^proxy/ }))
+
+      await userEvent.click(screen.getByRole("button", { name: "Save global config" }))
+      await waitFor(() => expect(body).toBeDefined())
+      expect(body!.settings.llm).toEqual({
+        connection: "openai",
+        model: "openai/gpt-5",
+        fallbackModels: [{ model: "anthropic/claude-sonnet-5-5", connection: "proxy" }],
+        specialistConnection: "proxy",
+      })
+    })
+
+    it("warns per model against that model's own connection", async () => {
+      mockApi(withProxy())
+      renderWithProviders(<App />, { route: "/configuration" })
+
+      await screen.findByText("Effective: anthropic/claude-sonnet-5-5")
+      await selectOpenAiConnection()
+      await userEvent.type(screen.getByLabelText("Model"), "openai/gpt-5")
+      await userEvent.click(screen.getByRole("button", { name: "Add fallback model" }))
+      await userEvent.type(screen.getByLabelText("Fallback model 1"), "anthropic/claude-sonnet-5-5")
+
+      // The fallback runs on the primary OpenAI connection, which cannot run it.
+      expect(screen.getByText("The OpenAI connection can only run openai/... models.")).toBeInTheDocument()
+      await userEvent.click(screen.getByRole("combobox", { name: "Fallback model 1 connection" }))
+      await userEvent.click(await screen.findByRole("option", { name: /^proxy/ }))
+      expect(screen.queryByText(/can only run/)).not.toBeInTheDocument()
+    })
   })
 })
 

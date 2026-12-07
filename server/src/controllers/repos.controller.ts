@@ -4,12 +4,12 @@ import { HttpError } from "../lib/httpError.ts";
 import { prisma } from "../lib/prisma.ts";
 import { MISSING_REVISION_MESSAGE, settingsRevision } from "../lib/settingsRevision.ts";
 import { dropRepositoriesFromTargets } from "../services/notifications.ts";
-import { loadReviewConfig, repoSettingsCombinedIssues, resolveDashboardLayers } from "../review/config/load.ts";
+import { loadReviewConfig, repoSettingsCombinedIssues, resolveDashboardLayers, unknownConnectionWarnings } from "../review/config/load.ts";
 import { directorySettingsSchema, normalizeDirectory, type DashboardOverride, type DirectorySetting } from "../review/config/schema.ts";
 import type { CombinedIssue } from "../review/config/resolve.ts";
 import { hostOrigin } from "../review/forge/types.ts";
 import { adapterForConnection, loadWorkspaceConnection, toHttpError } from "../services/forge.ts";
-import { requireStoredLlmConnection } from "../services/llm.ts";
+import { requireStoredLlmConnections } from "../services/llm.ts";
 import { ensureWebhook, removeWebhook } from "../services/webhooks.ts";
 import { cancelForDisabledRepositories, DISABLED_REASON } from "../worker/queue.ts";
 import { stripRepositoryEvidence } from "./ruleSuggestions.controller.ts";
@@ -310,13 +310,14 @@ function combinedIssueErrors(issues: { list: "rules" | "reviewers"; message: str
   return errors;
 }
 
-// A chosen LLM connection must be one the workspace has stored.
+// Every LLM connection chosen must be one the workspace has stored; the
+// primary one can be inherited, but not cleared.
 async function requireSettingsConnection(workspaceId: string, settings: DashboardOverride | undefined) {
-  if (!settings?.llm || !("connection" in settings.llm)) return;
-  if (!settings.llm.connection) {
+  if (!settings?.llm) return;
+  if ("connection" in settings.llm && !settings.llm.connection) {
     throw new HttpError(400, "Validation failed", { connection: ["Select an LLM connection"] });
   }
-  await requireStoredLlmConnection(workspaceId, settings.llm.connection);
+  await requireStoredLlmConnections(workspaceId, settings.llm);
 }
 
 // Folders are changed one at a time, merged into the saved list under the
@@ -502,9 +503,20 @@ export async function getRepoConfig(req: Request, res: Response) {
         followGlobal: repo.followGlobal,
       })
     : undefined;
+  const connections = await prisma.llmCredential.findMany({
+    where: { workspaceId: req.workspaceId! },
+    select: { name: true },
+  });
+  const missing = unknownConnectionWarnings(
+    loaded.config,
+    loaded.sources,
+    connections.map((connection) => connection.name),
+    loaded.repoFile,
+  );
   res.json({
     ref: repo.defaultBranch,
     ...loaded,
+    warnings: [...loaded.warnings, ...missing],
     ...(inherited ? { inherited: { config: inherited.config, sources: inherited.sources } } : {}),
   });
 }

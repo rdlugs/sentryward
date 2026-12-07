@@ -11,12 +11,11 @@ import { draftRememberedRule } from "../review/llm/ruleSuggest.ts";
 import { BRAND_FOOTER } from "../review/render/markdown.ts";
 import { adapterForConnection, type Forge } from "../services/forge.ts";
 import { llmCredentialsFor } from "../services/llm.ts";
-import { auditedGenerate } from "../services/llmAudit.ts";
 import { policyFor, type EffectivePolicy } from "../services/privacyPolicy.ts";
 import { LIMIT_REASONS } from "../services/rememberRequests.ts";
 import { CLOSE_CHECK_INTERVAL_MS, watchForClose } from "./closeWatch.ts";
 import { failureKind } from "./failureKind.ts";
-import type { LlmCredentials } from "./llmEndpoint.ts";
+import type { LlmCredentials } from "./llmRoutes.ts";
 import { finishRemember, retryRemember } from "./rememberQueue.ts";
 import { ruleHistoryCutoff } from "./retention.ts";
 import { knownRules, workspaceSuggestModel } from "./ruleSuggestions.ts";
@@ -309,7 +308,6 @@ async function draft(
     console.log("[worker] remember request %s blocked by its workspace's privacy policy: %s", request.id, setup.blocked);
     return settle("blocked");
   }
-  const { config, llm, guard, fallbackModels } = setup;
   const known = await knownRules(prisma, workspaceId, workspace.reviewSettings);
   // Only rules that reach this repository count as already covering the
   // request, in the prompt and in the checks: a rule in another repository
@@ -325,13 +323,10 @@ async function draft(
     deps.checkIntervalMs ?? CLOSE_CHECK_INTERVAL_MS,
   );
   const stop = signal ? AbortSignal.any([signal, watch.signal]) : watch.signal;
-  const generate = auditedGenerate(abortableGenerate(deps.generateFor(llm.keys, llm.endpoint, llm.baseUrls), stop), guard.target, {
-    workspaceId,
-    workspaceName: workspace.name,
-    repositoryId: repo.id,
-    repository,
-    changeNumber: request.number,
-  }, guard);
+  const generate = setup.generate(
+    (route) => abortableGenerate(deps.generateFor(route.keys, route.endpoint, route.baseUrls), stop),
+    { workspaceId, workspaceName: workspace.name, repositoryId: repo.id, repository, changeNumber: request.number },
+  );
   let drafted: Awaited<ReturnType<typeof draftRememberedRule>>;
   try {
     drafted = await draftRememberedRule(
@@ -344,7 +339,7 @@ async function draft(
         existingRules: applying,
         discarded: known.discarded,
       },
-      { ...config, llm: { ...config.llm, fallbackModels } },
+      setup.config,
     );
   } catch (err) {
     if (watch.signal.aborted && !signal?.aborted) return settle(await unwanted());

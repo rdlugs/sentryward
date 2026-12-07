@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { useTestLlmModel, type ModelCapability, type ModelTestResult } from "@/features/llm-connections/api"
+import { connectionLabel } from "@/features/llm-connections/format"
 import { LLM_PROVIDERS } from "@/features/llm-connections/providers"
 import { useModelPriceLookup, type ModelPrice } from "@/features/model-prices/api"
 import type { LlmProviderName } from "./api"
@@ -52,11 +53,17 @@ const TEST_FAILURE: Record<Extract<ModelTestResult, { ok: false }>["reason"], st
   output: "the reply was not usable",
 }
 
+// A saved connection, by the name configs use and the provider it is.
+export interface RunConnection {
+  name: string
+  provider: LlmProviderName
+}
+
 // Runs one call against the connection that will run the review, without saving.
-function ModelTest(props: { provider: LlmProviderName | null; model: string }) {
-  // The caller keys this by provider and model, so a result never outlives what was tested.
+function ModelTest(props: { connection: RunConnection | null; model: string }) {
+  // The caller keys this by connection and model, so a result never outlives what was tested.
   const test = useTestLlmModel()
-  const target = props.provider && props.model
+  const target = props.connection && props.model
   const result = test.data?.result
   return (
     <div className="flex flex-col gap-1">
@@ -65,9 +72,9 @@ function ModelTest(props: { provider: LlmProviderName | null; model: string }) {
           type="button"
           variant="outline"
           size="sm"
-          onClick={() => props.provider && test.mutate({ provider: props.provider, model: props.model })}
+          onClick={() => props.connection && test.mutate({ name: props.connection.name, model: props.model })}
           disabled={!target || test.isPending}
-          title={props.provider ? undefined : "Select an LLM connection to test the model"}
+          title={props.connection ? undefined : "Select an LLM connection to test the model"}
         >
           {test.isPending && <Loader2 className="animate-spin" />}
           Test model
@@ -127,10 +134,12 @@ const tokens = (value: number) => `${value.toLocaleString("en-US")} tokens`
 // included, gathered in one place instead of spread under the fields. Every
 // value is computed by ConfigFields; this only lays it out.
 export function LlmRunSummary(props: {
-  provider: LlmProviderName | null
+  // The primary model's connection.
+  connection: RunConnection | null
   // Why the connection may fail right now, if it might.
   attention?: string
   model: string
+  // Each names its connection when it differs from the primary one.
   fallbacks: string[]
   thinkingLabel?: string
   // The auto ceiling (undefined until the schema and model are known) and a typed override.
@@ -139,7 +148,7 @@ export function LlmRunSummary(props: {
   capability: ModelCapability | undefined
   capabilityLoading: boolean
 }) {
-  const { provider, model } = props
+  const { connection, model } = props
   const budget = props.typedBudget ?? props.autoBudget?.budget
   const overflows = props.typedBudget !== undefined && props.autoBudget && props.typedBudget > props.autoBudget.budget
   return (
@@ -151,9 +160,9 @@ export function LlmRunSummary(props: {
       <CardContent>
         <dl className="flex flex-col gap-4">
           <Row term="Connection">
-            {provider ? (
+            {connection ? (
               <span className="flex flex-wrap items-center gap-2">
-                {LLM_PROVIDERS[provider].label}
+                {connectionLabel(connection, LLM_PROVIDERS[connection.provider].label)}
                 {props.attention && <Badge variant="destructive">{props.attention}</Badge>}
               </span>
             ) : (
@@ -163,8 +172,8 @@ export function LlmRunSummary(props: {
           <Row term="Model">
             {model ? <code className="break-all">{model}</code> : <span className="text-muted-foreground">Not set</span>}
             <ModelPriceHint model={model} />
-            <DetectedCapabilities model={provider ? model : ""} capability={props.capability} loading={props.capabilityLoading} />
-            <ModelTest key={`${provider}:${model}`} provider={provider} model={model} />
+            <DetectedCapabilities model={connection ? model : ""} capability={props.capability} loading={props.capabilityLoading} />
+            <ModelTest key={`${connection?.name}:${model}`} connection={connection} model={model} />
           </Row>
           <Row term="Fallbacks">
             {props.fallbacks.length ? (

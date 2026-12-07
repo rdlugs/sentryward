@@ -459,9 +459,9 @@ describe("generateWithFallback", () => {
       return { object: {}, model: request.model, inputTokens: 0, outputTokens: 0, latencyMs: 0 };
     }) as never;
 
-    const ok = await generateWithFallback(generate, ["anthropic/a", "openai/b"], {} as never);
+    const ok = await generateWithFallback(generate, [{ model: "anthropic/a", connection: null }, { model: "openai/b", connection: null }], {} as never);
     expect(ok.model).toBe("openai/b");
-    await expect(generateWithFallback(generate, ["anthropic/a", "google/c"], {} as never)).rejects.toThrow(
+    await expect(generateWithFallback(generate, [{ model: "anthropic/a", connection: null }, { model: "google/c", connection: null }], {} as never)).rejects.toThrow(
       "anthropic/a: anthropic/a down | google/c: google/c down",
     );
     expect(tried).toEqual(["anthropic/a", "openai/b", "anthropic/a", "google/c"]);
@@ -475,10 +475,10 @@ describe("generateWithFallback", () => {
       throw new ModelCallError(`${request.model} unparseable`, [spent(request.model)]);
     }) as never;
 
-    const ok = await generateWithFallback(generate, ["anthropic/a", "openai/b"], {} as never);
+    const ok = await generateWithFallback(generate, [{ model: "anthropic/a", connection: null }, { model: "openai/b", connection: null }], {} as never);
     expect(ok.failedAttempts).toEqual([spent("anthropic/a")]);
 
-    const failure = await generateWithFallback(generate, ["anthropic/a", "google/c"], {} as never).catch((err) => err);
+    const failure = await generateWithFallback(generate, [{ model: "anthropic/a", connection: null }, { model: "google/c", connection: null }], {} as never).catch((err) => err);
     expect(failure).toBeInstanceOf(ModelCallError);
     expect(failure.message).toBe("anthropic/a: anthropic/a unparseable | google/c: down");
     expect(failure.spent).toEqual([spent("anthropic/a")]);

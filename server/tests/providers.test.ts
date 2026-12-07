@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { memoryLedger } from "../src/review/llm/capabilities.ts";
 import { DEFAULT_CONFIG } from "../src/review/config/schema.ts";
-import { callUsage, createGenerate, missingKeys, modelChain } from "../src/review/llm/providers.ts";
+import { callUsage, createGenerate, missingKeys, modelChain, targetLabels } from "../src/review/llm/providers.ts";
 import { fetchStub } from "./helpers/fetchStub.ts";
 
 afterEach(() => {
@@ -303,13 +303,46 @@ describe("OpenAI prompt cache key", () => {
 
 describe("modelChain", () => {
   it("runs specialists on their own model, then the review model's fallbacks", () => {
-    const llm = { ...DEFAULT_CONFIG.llm, fallbackModels: ["openai/gpt-5"] };
-    expect(modelChain(llm, "specialist")).toEqual([llm.model, "openai/gpt-5"]);
+    const llm = { ...DEFAULT_CONFIG.llm, connection: "anthropic", fallbackModels: ["openai/gpt-5"] };
+    const on = (model: string, connection: string | null = "anthropic") => ({ model, connection });
+    expect(modelChain(llm, "specialist")).toEqual([on(llm.model), on("openai/gpt-5")]);
     expect(modelChain({ ...llm, specialistModel: "anthropic/claude-haiku-5-5" }, "specialist")).toEqual([
-      "anthropic/claude-haiku-5-5",
-      "openai/gpt-5",
+      on("anthropic/claude-haiku-5-5"),
+      on("openai/gpt-5"),
     ]);
-    expect(modelChain({ ...llm, specialistModel: "anthropic/claude-haiku-5-5" }, "review")[0]).toBe(llm.model);
+    expect(modelChain({ ...llm, specialistModel: "anthropic/claude-haiku-5-5" }, "review")[0]).toEqual(on(llm.model));
+  });
+
+  it("runs each model on its own connection, defaulting to the primary one", () => {
+    const llm = {
+      ...DEFAULT_CONFIG.llm,
+      model: "openai/gpt-5",
+      connection: "proxy",
+      verifyModel: "openai/o5",
+      verifyConnection: "openai",
+      walkthroughConnection: "cheap",
+      fallbackModels: ["openai/gpt-5-mini", { model: "openai/gpt-5", connection: "openai" }],
+    };
+    expect(modelChain(llm, "review")).toEqual([
+      { model: "openai/gpt-5", connection: "proxy" },
+      { model: "openai/gpt-5-mini", connection: "proxy" },
+      // The same model through another connection is what rides out an outage.
+      { model: "openai/gpt-5", connection: "openai" },
+    ]);
+    expect(modelChain(llm, "verify")[0]).toEqual({ model: "openai/o5", connection: "openai" });
+    // A purpose connection without a model of its own runs the primary model there.
+    expect(modelChain(llm, "walkthrough")[0]).toEqual({ model: "openai/gpt-5", connection: "cheap" });
+    expect(modelChain({ ...llm, fallbackModels: [{ model: "openai/gpt-5", connection: "proxy" }] }, "review")).toEqual([
+      { model: "openai/gpt-5", connection: "proxy" },
+    ]);
+  });
+
+  it("names each target's connection in errors only when a chain spans several", () => {
+    expect(targetLabels([{ model: "a/x", connection: "p" }, { model: "a/y", connection: "p" }])).toEqual(["a/x", "a/y"]);
+    expect(targetLabels([{ model: "a/x", connection: "p" }, { model: "a/x", connection: "q" }])).toEqual([
+      "a/x via p",
+      "a/x via q",
+    ]);
   });
 });
 

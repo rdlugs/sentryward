@@ -3,6 +3,8 @@ import type { ApiKey } from "./api"
 import { connectionState, isCheckable, needsAttention } from "./health"
 
 const key: ApiKey = {
+  id: null,
+  name: "anthropic",
   provider: "anthropic",
   stored: true,
   last4: "1234",

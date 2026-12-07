@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { useDeleteApiKey, type ApiKey } from "./api"
+import { connectionLabel } from "./format"
 import { LLM_PROVIDERS } from "./providers"
 
 // Rendered once beside the grid rather than inside a card's menu, which
@@ -25,12 +26,12 @@ export function RemoveKeyDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const remove = useDeleteApiKey()
-  const label = apiKey ? LLM_PROVIDERS[apiKey.provider].label : ""
+  const label = apiKey ? connectionLabel(apiKey, LLM_PROVIDERS[apiKey.provider].label) : ""
 
   async function onRemove() {
     if (!apiKey) return
     try {
-      await remove.mutateAsync(apiKey.provider)
+      await remove.mutateAsync(apiKey.name)
       onOpenChange(false)
       toast.success(`${label} key removed`)
     } catch {
@@ -46,7 +47,8 @@ export function RemoveKeyDialog({
             <DialogHeader>
               <DialogTitle>Remove {label} connection?</DialogTitle>
               <DialogDescription>
-                The stored key and API host are deleted. You can add a new {label} connection at any time.
+                The stored key and API host are deleted. Model settings that name this connection stop working until
+                they name another. You can add a new connection at any time.
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>

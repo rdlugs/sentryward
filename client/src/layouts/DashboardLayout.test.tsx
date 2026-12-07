@@ -57,6 +57,8 @@ describe("DashboardLayout", () => {
 
   describe("attention indicators", () => {
     const apiKey = {
+      id: null,
+      name: "anthropic",
       provider: "anthropic",
       stored: true,
       last4: "abcd",
@@ -115,6 +117,20 @@ describe("DashboardLayout", () => {
       // A forge that cannot be reached counts too.
       expect(
         await screen.findByRole("link", { name: /^Repositories\W+A forge connection needs attention$/ }),
+      ).toBeInTheDocument()
+    })
+
+    it("reads a connection's status by its name, not its provider's", async () => {
+      mockApi({
+        "GET /api/reviews/attention": { failed: 0, since: "" },
+        "GET /api/settings/api-keys": { keys: [{ ...apiKey, id: "k2", name: "work" }] },
+        "GET /api/settings/api-keys/work/status": { status: "revoked" },
+        "GET /api/connections": { connections: [], availableApps: [] },
+      })
+      renderOn("/usage", <CheckingPage />)
+
+      expect(
+        await screen.findByRole("link", { name: /^LLM Connections\W+A connection needs attention$/ }),
       ).toBeInTheDocument()
     })
 

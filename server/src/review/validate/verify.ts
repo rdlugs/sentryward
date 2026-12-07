@@ -92,7 +92,7 @@ function verifySizing(config: Config): Config {
     ...config,
     llm: {
       ...config.llm,
-      model: modelChain(config.llm, "verify")[0]!,
+      model: modelChain(config.llm, "verify")[0]!.model,
       thinking: config.llm.verifyThinking ?? config.llm.thinking,
       maxTokens: Math.min(config.llm.maxTokens, VERIFY_OUTPUT_TOKENS),
     },

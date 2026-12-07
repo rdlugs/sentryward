@@ -18,9 +18,41 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   dismiss them with one note, via the new `POST /api/backlog/bulk`. Both
   endpoints take up to 100 ids and change nothing if any id is not the
   workspace's.
+- A connection per model on the LLM tab (#339). The primary model, each
+  fallback, and the PR summary, verification and deep review specialist
+  models each get a connection picker that starts on the primary connection.
+  Model suggestions, capability hints and the "can only run" warning come
+  from each model's own connection, and the worker sends each model call to
+  it, so a fallback on another connection takes over when the primary one
+  fails. An unknown or unusable connection fails a required model and skips a
+  fallback or the deep review specialist with a warning.
+- Named LLM connections: a workspace can store several connections of one
+  provider (two OpenAI-compatible hosts, say), told apart by a lowercase name
+  that is unique per workspace and fixed once created. Existing connections
+  are named after their provider, so saved settings keep working. A
+  connection with its own host only ever sends its own key there (a keyless
+  host gets none, not another connection's or the server's), and the legacy
+  endpoint settings use only the provider-named connection's key or the
+  server's. Adding or removing a connection keeps the capabilities found for
+  a host another connection still reaches, a removed connection leaves the
+  saved order, and Add connection offers a provider whose saved connection's
+  host is refused (the new host is checked on save).
+- `.sentryward.yaml` and repository settings can name a saved connection per
+  model: `llm.connection`, `walkthrough_connection`, `verify_connection`,
+  `specialist_connection`, and `{ model, connection }` entries in
+  `fallback_models`. The configuration preview warns about a name the
+  workspace does not have, saying when the repository file names it. A
+  repository file or trigger that sets a purpose model without its connection
+  runs it on the primary connection rather than on one a dashboard layer
+  chose for another model.
 
 ### Changed
 
+- The LLM connection API is keyed by connection name:
+  `/api/settings/api-keys/:name` (paths named after a provider keep working
+  for connections saved before names), `PUT` takes an optional `provider` to
+  create a connection under another name, each listed connection carries `id`
+  and `name`, and `PUT /api/settings/api-keys/order` takes `{ names }`.
 - The LLM Config tab is regrouped and trimmed. Primary model (connection,
   model and fallbacks), Per-purpose models (one row each, with Verification
   thinking under the Verification model), Model calls (thinking beside max
@@ -42,6 +74,28 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 - An empty per-purpose model (PR summary, verification, deep review
   specialist) said it would use the default model. It now names the model
   the scope actually runs, unsaved edits included.
+- A new LLM connection can no longer be named after another provider (an
+  Anthropic connection named `openai`), which listed two `openai` entries and
+  labelled it OpenAI. A provider id is kept for that provider's own
+  connection, on the server and in the Add connection sheet.
+- When the connection named after a provider can't be decrypted, settings
+  saved with the legacy endpoint fields fail with the decrypt error again,
+  instead of quietly using another connection's key or the server's.
+- Removing an LLM connection keeps the detected model capabilities while
+  another connection still reaches the same host.
+- Saving a connection that another admin removes mid-save answers 404
+  instead of 500, and a connection name such as `constructor` is no longer
+  read from built-in object properties.
+- The sidebar's LLM Connections dot now flags a problem on a connection not
+  named after its provider (a revoked `work` OpenAI connection, say).
+- A fallback, the deep review specialist, or the model of a pass that is off
+  on a host that is not allowed (a private address in production) is now
+  skipped with a warning instead of failing every review. A host the review
+  model needs still fails the run.
+- The LLM Connections header counts providers again: three OpenAI
+  connections read "1 of 4 providers connected", not "3 of 6".
+- A skipped deep review specialist names its connection in the warning when
+  it is not the primary's ("... via gone skipped").
 
 ## [0.5.0] - 2026-12-04
 

@@ -1,4 +1,4 @@
-import type { ApiKey, LlmConnectionStatus, LlmProvider } from "./api"
+import type { ApiKey, LlmConnectionStatus } from "./api"
 
 // What a provider card shows, from the stored key and its latest check.
 export type ConnectionState =
@@ -55,10 +55,12 @@ export function needsAttention(key: ApiKey, status: LlmConnectionStatus | undefi
   return status === "revoked" || status === "unreachable" || status === "blocked"
 }
 
-export function summarize(keys: ApiKey[], statuses: Partial<Record<LlmProvider, LlmConnectionStatus | undefined>>) {
+// Counts providers, not rows: a provider can have several connections, and
+// one with none saved still has its card.
+export function summarize(keys: ApiKey[], statuses: Partial<Record<string, LlmConnectionStatus | undefined>>) {
   return {
-    connected: keys.filter((key) => key.stored).length,
-    total: keys.length,
-    attention: keys.filter((key) => needsAttention(key, statuses[key.provider])).length,
+    connected: new Set(keys.filter((key) => key.stored).map((key) => key.provider)).size,
+    total: new Set(keys.map((key) => key.provider)).size,
+    attention: keys.filter((key) => needsAttention(key, statuses[key.name])).length,
   }
 }

@@ -17,17 +17,16 @@ import {
   useLlmModels,
   useTestLlmModel,
   type ApiKey,
-  type LlmProvider,
   type ThinkingSupport,
 } from "./api"
 import { ConnectionStateBadge } from "./ApiKeyStatusBadge"
-import { keyText } from "./format"
+import { connectionLabel, keyText } from "./format"
 import { connectionState, isCheckable } from "./health"
 import { LLM_PROVIDERS } from "./providers"
 
 function TestModelForm({ apiKey }: { apiKey: ApiKey }) {
   const [model, setModel] = useState("")
-  const models = useLlmModels(apiKey.provider)
+  const models = useLlmModels(apiKey.name)
   const test = useTestLlmModel()
   const modelError = test.error instanceof ApiError ? test.error.fieldErrors?.model?.[0] : undefined
   const result = test.data?.result
@@ -44,7 +43,7 @@ function TestModelForm({ apiKey }: { apiKey: ApiKey }) {
       className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault()
-        test.mutate({ provider: apiKey.provider, model: model.trim() })
+        test.mutate({ name: apiKey.name, model: model.trim() })
       }}
     >
       <Field data-invalid={modelError ? true : undefined}>
@@ -115,8 +114,8 @@ function CapabilityBadges({ thinking, tools }: { thinking: ThinkingSupport | nul
   )
 }
 
-function CapabilitiesList({ provider }: { provider: LlmProvider }) {
-  const capabilities = useLlmCapabilities(provider)
+function CapabilitiesList({ name }: { name: string }) {
+  const capabilities = useLlmCapabilities(name)
   if (capabilities.isPending) return <p className="text-sm text-muted-foreground">Loading...</p>
   if (capabilities.isError) return <p role="alert" className="text-sm text-destructive">Could not load capabilities</p>
   const rows = capabilities.data.capabilities
@@ -158,7 +157,7 @@ function CapabilitiesList({ provider }: { provider: LlmProvider }) {
 
 function StatusRow({ apiKey }: { apiKey: ApiKey }) {
   const checkable = isCheckable(apiKey)
-  const { status, checkedAt, isFetching, refetch } = useApiKeyStatus(apiKey.provider, { enabled: checkable })
+  const { status, checkedAt, isFetching, refetch } = useApiKeyStatus(apiKey.name, { enabled: checkable })
   return (
     <>
       <DetailRow label="Status">
@@ -183,7 +182,7 @@ function StatusRow({ apiKey }: { apiKey: ApiKey }) {
 }
 
 // Rendered once beside the grid for the same reason as RemoveKeyDialog. The
-// test form is keyed by provider so reopening starts without the last model
+// test form is keyed by connection so reopening starts without the last model
 // or result.
 export function DetailsSheet({
   apiKey,
@@ -204,9 +203,12 @@ export function DetailsSheet({
             <SheetHeader>
               <SheetTitle className="flex items-center gap-2">
                 <provider.icon className="size-4" />
-                {provider.label} connection
+                {connectionLabel(apiKey, provider.label)} connection
               </SheetTitle>
-              <SheetDescription className="break-all">{apiKey.baseUrl ?? "Official API"}</SheetDescription>
+              <SheetDescription className="break-all">
+                {apiKey.name === apiKey.provider ? "" : `${provider.label} · `}
+                {apiKey.baseUrl ?? "Official API"}
+              </SheetDescription>
             </SheetHeader>
             <div className="flex flex-col gap-6 px-4 pb-4">
               <Section title="Overview">
@@ -229,7 +231,7 @@ export function DetailsSheet({
                   // An unreadable key has nothing to send the provider.
                   <p className="text-sm text-muted-foreground">Replace the key to test models on this connection.</p>
                 ) : (
-                  <TestModelForm key={apiKey.provider} apiKey={apiKey} />
+                  <TestModelForm key={apiKey.name} apiKey={apiKey} />
                 )}
               </Section>
               <Separator />
@@ -237,7 +239,7 @@ export function DetailsSheet({
                 <p className="text-sm text-muted-foreground">
                   What each model was found to support on this connection. Reviews skip what is missing, with a warning.
                 </p>
-                <CapabilitiesList provider={apiKey.provider} />
+                <CapabilitiesList name={apiKey.name} />
               </Section>
             </div>
           </>

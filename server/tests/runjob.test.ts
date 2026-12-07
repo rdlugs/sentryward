@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { env } from "../src/config/env.ts";
 import { prisma } from "../src/lib/prisma.ts";
 import { applyPendingMerges } from "../src/services/backlog.ts";
 import type { ChangeSet, IssueContext, ReviewResult, ToolAnnotation } from "../src/review/core/models.ts";
@@ -22,6 +23,7 @@ import { pushBurst } from "../src/worker/burst.ts";
 import { BURST_PAUSED_REASON } from "../src/review/config/filters.ts";
 import { reviewSteps } from "../src/worker/progress.ts";
 import { DEFAULT_CONFIG } from "../src/review/config/schema.ts";
+import type { ProviderName } from "../src/review/llm/providers.ts";
 import { fingerprint } from "../src/review/core/fingerprint.ts";
 import type { FileDiffInput } from "../src/review/diff/parse.ts";
 import { APP_PATCH, makeChangeSet } from "./helpers/changeSet.ts";
@@ -279,12 +281,12 @@ function deps(
   } as unknown as Forge;
   const model = fakeModel(answers);
   const connections = Object.fromEntries(
-    Object.entries(keys).map(([provider, apiKey]) => [provider, { apiKey }]),
+    Object.entries(keys).map(([provider, apiKey]) => [provider, { provider: provider as ProviderName, apiKey }]),
   );
   const runDeps: RunJobDeps = {
     adapterFor: () => forge,
     generateFor: () => model.generate,
-    credentialsFor: async () => ({ keys, baseUrls: {}, connections }),
+    credentialsFor: async () => ({ keys, connections }),
     cache: options.cache,
   };
   return { runDeps, reads, toolReads, model, published, approvals };
@@ -670,7 +672,7 @@ describe("runJob", () => {
     expect(model.requests).toHaveLength(0);
   });
 
-  it("rejects a fallback that cannot use the selected official connection", async () => {
+  it("skips a fallback that cannot use the primary official connection, with a warning", async () => {
     const job = await claimedJob();
     await prisma.repository.update({
       where: { id: repositoryId },
@@ -678,7 +680,13 @@ describe("runJob", () => {
     });
     const { runDeps } = deps({}, { code_review: { findings: [] }, walkthrough: WALKTHROUGH });
 
-    await expect(runJob(job, runDeps)).rejects.toThrow(/anthropic LLM connection.*cannot run model openai\/gpt-5/);
+    await runJob(job, runDeps);
+
+    const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+    expect(stored.status).toBe("completed");
+    expect((stored.result as unknown as ReviewResult).warnings).toContain(
+      "Fallback model openai/gpt-5 skipped: the anthropic LLM connection uses its official API and cannot run it",
+    );
   });
 
   it("rejects a verify model that cannot use the selected official connection", async () => {
@@ -795,22 +803,80 @@ describe("runJob", () => {
     };
     runDeps.credentialsFor = async () => ({
       keys,
-      baseUrls: { openai: baseUrl },
-      connections: { anthropic: { apiKey: "k" }, openai: { apiKey: "router-key", baseUrl } },
+      connections: { anthropic: { provider: "anthropic" as const, apiKey: "k" }, openai: { provider: "openai" as const, apiKey: "router-key", baseUrl } },
     });
 
     await runJob(job, runDeps);
 
     const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
     expect(stored.status).toBe("completed");
+    // Only the endpoint's own key: no other key may reach its host.
     expect(generateFor).toEqual([
       [
-        keys,
+        {},
         { baseUrl, apiKey: "router-key" },
-        { openai: baseUrl },
-        { ledger: expect.anything(), override: { thinking: "auto", tools: "auto" } },
+        {},
+        { override: { thinking: "auto", tools: "auto" }, ledger: expect.anything() },
       ],
     ]);
+  });
+
+  it("falls back to a model on another connection when the primary connection fails", async () => {
+    const job = await claimedJob();
+    const baseUrl = "http://proxy.test/v1";
+    await prisma.repository.update({
+      where: { id: repositoryId },
+      data: {
+        settings: {
+          llm: {
+            model: "openai/gpt-5",
+            connection: "proxy",
+            fallbackModels: [{ model: "anthropic/claude-sonnet-5-5", connection: "anthropic" }],
+          },
+        },
+      },
+    });
+    const keys = { anthropic: "k" };
+    const { runDeps, model } = deps({}, { code_review: { findings: [] }, walkthrough: WALKTHROUGH }, keys);
+    const generateFor: unknown[][] = [];
+    const tried: string[] = [];
+    runDeps.generateFor = (...args) => {
+      generateFor.push(args);
+      const endpoint = args[1];
+      return async (request) => {
+        tried.push(`${request.model}@${endpoint ? "proxy" : "official"}`);
+        if (endpoint) throw new Error("503 Service Unavailable");
+        return model.generate(request);
+      };
+    };
+    runDeps.credentialsFor = async () => ({
+      keys,
+      connections: {
+        anthropic: { provider: "anthropic" as const, apiKey: "k" },
+        proxy: { provider: "openai" as const, apiKey: "proxy-key", baseUrl },
+      },
+    });
+
+    await runJob(job, runDeps);
+
+    const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+    expect(stored.status).toBe("completed");
+    // One Generate per connection: the proxy's endpoint and the official API.
+    expect(generateFor.map((args) => args[1])).toEqual([{ baseUrl, apiKey: "proxy-key" }, undefined]);
+    // Passes run concurrently, so only which model went where is fixed.
+    expect([...new Set(tried)].sort()).toEqual(["anthropic/claude-sonnet-5-5@official", "openai/gpt-5@proxy"]);
+    expect(model.requests.every((request) => request.model === "anthropic/claude-sonnet-5-5")).toBe(true);
+  });
+
+  it("fails a review whose required model names a connection the workspace does not have", async () => {
+    const job = await claimedJob();
+    await prisma.repository.update({
+      where: { id: repositoryId },
+      data: { settings: { llm: { walkthroughConnection: "gone" } } },
+    });
+    const { runDeps } = deps({}, { code_review: { findings: [] }, walkthrough: WALKTHROUGH });
+
+    await expect(runJob(job, runDeps)).rejects.toThrow("The selected gone LLM connection no longer exists");
   });
 
   it("runs agentic passes, probing the model once and storing what it found", async () => {
@@ -825,8 +891,7 @@ describe("runJob", () => {
     const { runDeps } = deps({}, { code_review: { findings: [] }, walkthrough: WALKTHROUGH, verification: { verdict: "confirmed", reason: "" } });
     runDeps.credentialsFor = async () => ({
       keys: { openai: "k" },
-      baseUrls: { openai: baseUrl },
-      connections: { openai: { apiKey: "k", baseUrl } },
+      connections: { openai: { provider: "openai" as const, apiKey: "k", baseUrl } },
     });
     runDeps.probe = async () => ({
       capabilities: { thinking: "options", tools: true },
@@ -2672,6 +2737,23 @@ describe("runJob on a push after a completed review", () => {
     expect(((await stored()).result as { incremental?: unknown }).incremental).toBeDefined();
   });
 
+  it("still reviews incrementally after a review stored before models had their own connections", async () => {
+    await reviewFirst();
+    const last = await prisma.reviewJob.findFirstOrThrow({ where: { repositoryId, headSha: "h1" } });
+    const resolved = structuredClone(last.resolvedConfig) as { config: { llm: Record<string, unknown> } };
+    delete resolved.config.llm.walkthroughConnection;
+    delete resolved.config.llm.verifyConnection;
+    delete resolved.config.llm.specialistConnection;
+    await prisma.reviewJob.update({ where: { id: last.id }, data: { resolvedConfig: resolved as object } });
+    const second = deps({}, fixed, { anthropic: "k" }, { head: "h2", files: FILES, compare: ["src/util.ts"] });
+    const { job, stored } = await push("h2");
+
+    await runJob(job, second.runDeps);
+
+    expect(second.reads).toContain("compare:h1..h2");
+    expect(((await stored()).result as { incremental?: unknown }).incremental).toBeDefined();
+  });
+
   it("still reviews incrementally after a review stored before agent files existed", async () => {
     await reviewFirst();
     const last = await prisma.reviewJob.findFirstOrThrow({ where: { repositoryId, headSha: "h1" } });
@@ -2770,8 +2852,7 @@ describe("privacy policy", () => {
       ...runDeps,
       credentialsFor: async () => ({
         keys: {},
-        baseUrls: {},
-        connections: { anthropic: { apiKey: "k", baseUrl: "http://llm.internal:4000/v1" } },
+        connections: { anthropic: { provider: "anthropic" as const, apiKey: "k", baseUrl: "http://llm.internal:4000/v1" } },
       }),
       policyFor: policy({ localOnly: true }),
       resolveHost: async () => [{ address: "10.0.0.8" }],
@@ -2781,6 +2862,85 @@ describe("privacy policy", () => {
     expect(stored.status).toBe("completed");
     const review = (await auditRows(job.id)).find((row) => row.purpose === "review");
     expect(review).toMatchObject({ host: "llm.internal:4000", outcome: "ok" });
+  });
+
+  describe("a custom host that is not allowed", () => {
+    const internalDns = async () => [{ address: "10.0.0.8" }];
+    const credentials = async () => ({
+      keys: { anthropic: "k" },
+      connections: {
+        anthropic: { provider: "anthropic" as const, apiKey: "k" },
+        internal: { provider: "openai" as const, apiKey: "k2", baseUrl: "http://llm.internal:4000/v1" },
+      },
+    });
+    // The host check refuses private hosts in production only.
+    const inProduction = async (run: () => Promise<void>) => {
+      const original = { nodeEnv: env.NODE_ENV, allow: env.LLM_ALLOW_PRIVATE_HOSTS };
+      env.NODE_ENV = "production";
+      env.LLM_ALLOW_PRIVATE_HOSTS = false;
+      try {
+        await run();
+      } finally {
+        env.NODE_ENV = original.nodeEnv;
+        env.LLM_ALLOW_PRIVATE_HOSTS = original.allow;
+      }
+    };
+
+    it("skips a fallback on it with a warning", async () => {
+      const job = await claimedJob();
+      await prisma.repository.update({
+        where: { id: repositoryId },
+        data: { settings: { llm: { fallbackModels: [{ model: "openai/gpt-5", connection: "internal" }] } } },
+      });
+      const { runDeps, model } = deps({}, { code_review: { findings: [] }, walkthrough: WALKTHROUGH });
+
+      await inProduction(() =>
+        runJob(job, { ...runDeps, credentialsFor: credentials, policyFor: policy(), resolveHost: internalDns }),
+      );
+
+      const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+      expect(stored.status).toBe("completed");
+      expect((stored.result as unknown as ReviewResult).warnings.join("\n")).toContain(
+        "Fallback model openai/gpt-5 via internal skipped: LLM host llm.internal is not allowed",
+      );
+      expect(model.requests.map((request) => request.model)).not.toContain("openai/gpt-5");
+    });
+
+    it("ignores it for a pass that is off", async () => {
+      const job = await claimedJob();
+      await prisma.repository.update({
+        where: { id: repositoryId },
+        data: {
+          settings: {
+            llm: { walkthroughModel: "openai/gpt-5", walkthroughConnection: "internal" },
+            output: { walkthrough: false },
+          },
+        },
+      });
+      const { runDeps } = deps({}, { code_review: { findings: [] } });
+
+      await inProduction(() =>
+        runJob(job, { ...runDeps, credentialsFor: credentials, policyFor: policy(), resolveHost: internalDns }),
+      );
+
+      expect((await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("completed");
+    });
+
+    it("still fails the run when the review model is on it", async () => {
+      const job = await claimedJob();
+      await prisma.repository.update({
+        where: { id: repositoryId },
+        data: { settings: { llm: { connection: "internal", model: "openai/gpt-5" } } },
+      });
+      const { runDeps, model } = deps({}, { code_review: { findings: [] } });
+
+      await inProduction(() =>
+        expect(
+          runJob(job, { ...runDeps, credentialsFor: credentials, policyFor: policy(), resolveHost: internalDns }),
+        ).rejects.toThrow(/^LLM host llm\.internal is not allowed/),
+      );
+      expect(model.requests).toHaveLength(0);
+    });
   });
 
   it("fails before any model call when the specialist model's provider is not allowed", async () => {
@@ -2796,8 +2956,7 @@ describe("privacy policy", () => {
         ...runDeps,
         credentialsFor: async () => ({
           keys: {},
-          baseUrls: {},
-          connections: { anthropic: { apiKey: "k", baseUrl: "https://proxy.example.com/v1" } },
+          connections: { anthropic: { provider: "anthropic" as const, apiKey: "k", baseUrl: "https://proxy.example.com/v1" } },
         }),
         policyFor: policy({}, { allowedProviders: ["anthropic"] }),
       }),
@@ -2818,8 +2977,7 @@ describe("privacy policy", () => {
       ...runDeps,
       credentialsFor: async () => ({
         keys: {},
-        baseUrls: {},
-        connections: { anthropic: { apiKey: "k", baseUrl: "https://proxy.example.com/v1" } },
+        connections: { anthropic: { provider: "anthropic" as const, apiKey: "k", baseUrl: "https://proxy.example.com/v1" } },
       }),
       policyFor: policy({}, { allowedProviders: ["anthropic"] }),
     });
@@ -2845,8 +3003,7 @@ describe("privacy policy", () => {
       ...runDeps,
       credentialsFor: async () => ({
         keys: {},
-        baseUrls: {},
-        connections: { anthropic: { apiKey: "k", baseUrl: "https://proxy.example.com/v1" } },
+        connections: { anthropic: { provider: "anthropic" as const, apiKey: "k", baseUrl: "https://proxy.example.com/v1" } },
       }),
       policyFor: policy({}, { allowedProviders: ["anthropic"] }),
     });

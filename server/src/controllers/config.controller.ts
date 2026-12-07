@@ -26,7 +26,7 @@ import {
   triggerCheckSchema,
   updateGlobalConfigSchema,
 } from "../schemas/config.schema.ts";
-import { requireStoredLlmConnection } from "../services/llm.ts";
+import { requireStoredLlmConnections } from "../services/llm.ts";
 
 // What the settings UI needs to render choices and show inherited values.
 export function getConfigSchema(_req: Request, res: Response) {
@@ -122,7 +122,7 @@ export async function updateGlobalConfig(req: Request, res: Response) {
   if (!settings.llm?.connection) {
     throw new HttpError(400, "Validation failed", { connection: ["Select an LLM connection"] });
   }
-  await requireStoredLlmConnection(req.workspaceId!, settings.llm.connection);
+  await requireStoredLlmConnections(req.workspaceId!, settings.llm);
   // Under the workspace row lock a rule suggestion approval takes, so the
   // revision check and the write cannot interleave with a rule being added.
   const workspace = await prisma.$transaction(async (tx) => {

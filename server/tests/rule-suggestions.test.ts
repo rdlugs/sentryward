@@ -668,7 +668,7 @@ describe("learning engine", () => {
 });
 
 describe("worker run", () => {
-  const credentials = async () => ({ keys: { anthropic: "k" }, baseUrls: {}, connections: { anthropic: { apiKey: "k" } } });
+  const credentials = async () => ({ keys: { anthropic: "k" }, connections: { anthropic: { provider: "anthropic" as const, apiKey: "k" } } });
 
   async function history(repoId: string, count: number) {
     await prisma.reviewComment.createMany({
@@ -1355,7 +1355,7 @@ describe("rule suggestions API", () => {
     expect(staleRepo.status).toBe(409);
     expect((await prisma.repository.findUniqueOrThrow({ where: { id: repo.id } })).settings).toEqual({ profile: "strict", rules: [RULE] });
 
-    await prisma.llmCredential.create({ data: { workspaceId, provider: "openai", encryptedKey: encrypt("sk-openai-test") } });
+    await prisma.llmCredential.create({ data: { workspaceId, name: "openai", provider: "openai", encryptedKey: encrypt("sk-openai-test") } });
     const staleGlobal = await request(app)
       .put("/api/config/global")
       .set("Cookie", cookie)

@@ -28,7 +28,7 @@ import { MAX_MANIFEST_CHARS, MAX_REJECTED_CHARS, reviewLensPrompt, reviewSystemP
 import { reservedBudget, searchBudget } from "./agent/tools.ts";
 import { ToolsUnsupportedError, toolsUnsupportedWarning, type GenerateAgentic } from "./llm/agentic.ts";
 import { reviewChunkAgentic } from "./llm/agenticReview.ts";
-import { errorMessage, failedUsage, modelChain, spentBy, type Generate } from "./llm/providers.ts";
+import { errorMessage, failedUsage, modelChain, spentBy, targetKey, type Generate } from "./llm/providers.ts";
 import { reviewChunk, type ChunkReview } from "./llm/review.ts";
 import {
   deepDecision,
@@ -417,10 +417,11 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   };
   reportPasses();
   const limit = limiter(deps.concurrency ?? 3);
-  // A prefix is cached per model, so passes share it only with passes over
-  // the same chunk on the same model (llm.specialistModel can differ).
+  // A prefix is cached per model and endpoint, so passes share it only with
+  // passes over the same chunk on the same model and connection
+  // (llm.specialistModel and llm.specialistConnection can differ).
   const cacheGroup = ({ chunk, lens }: { chunk: Chunk; lens: Lens }) =>
-    `${chunk.index}:${modelChain(config.llm, lensModelPurpose(lens))[0]}`;
+    `${chunk.index}:${targetKey(modelChain(config.llm, lensModelPurpose(lens))[0]!)}`;
   const passesPerGroup = new Map<string, number>();
   for (const pass of passes) passesPerGroup.set(cacheGroup(pass), (passesPerGroup.get(cacheGroup(pass)) ?? 0) + 1);
   const runPass = ({ chunk, lens }: { chunk: Chunk; lens: Lens }): Promise<PassOutcome> =>

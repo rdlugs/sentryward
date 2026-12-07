@@ -4,6 +4,7 @@ import {
   EMPTY_REVIEWER,
   EMPTY_RULE,
   INHERIT,
+  PRIMARY,
   baseConfig,
   isDirty,
   reviewerIdFrom,
@@ -28,6 +29,9 @@ const schema: ConfigSchema = {
       maxTokens: 8000,
       contextBudget: null,
       connection: null,
+      walkthroughConnection: null,
+      verifyConnection: null,
+      specialistConnection: null,
       baseUrl: null,
       endpointKey: null,
       thinking: "off",
@@ -336,7 +340,11 @@ describe("toSettings", () => {
   it("trims lists, keeps commas in globs and drops incomplete language rows", () => {
     const form = {
       ...toForm({}),
-      fallbackModels: [" openai/gpt-5 ", "", "google/gemini-3"],
+      fallbackModels: [
+        { model: " openai/gpt-5 ", connection: PRIMARY },
+        { model: "", connection: PRIMARY },
+        { model: "google/gemini-3", connection: PRIMARY },
+      ],
       ignorePaths: "  **/*.{png,svg}\n\n gen/** ",
       numbers: { ...toForm({}).numbers, maxFindings: " 12 " },
       languageInstructions: [
@@ -475,7 +483,7 @@ describe("validateForm", () => {
       model: "claude",
       walkthroughModel: "haiku",
       verifyModel: "anthropic/claude-opus-5-5",
-      fallbackModels: ["openai/a", "openai/b", "openai/c", "openai/d"],
+      fallbackModels: ["openai/a", "openai/b", "openai/c", "openai/d"].map((model) => ({ model, connection: PRIMARY })),
       categories: [],
       autoOn: [],
       numbers: { ...form.numbers, temperature: "2", maxTokens: "1.5", contextBudget: "lots" },
@@ -637,6 +645,44 @@ describe("LLM connection", () => {
 
   it("requires a connection for the global form", () => {
     expect(validateForm(toForm({}), true)).toMatchObject({ connection: "Select an LLM connection" })
+  })
+
+  it("round-trips a connection per model: inherited, the primary one, or a named one", () => {
+    const saved = {
+      llm: {
+        connection: "openai",
+        verifyConnection: "anthropic-team",
+        specialistConnection: null,
+        fallbackModels: ["openai/gpt-5-mini", { model: "anthropic/claude-sonnet-5-5", connection: "anthropic-team" }],
+      },
+    }
+    const form = toForm(saved)
+    expect(form.walkthroughConnection).toBe(INHERIT)
+    expect(form.verifyConnection).toBe("anthropic-team")
+    expect(form.specialistConnection).toBe(PRIMARY)
+    expect(form.fallbackModels).toEqual([
+      { model: "openai/gpt-5-mini", connection: PRIMARY },
+      { model: "anthropic/claude-sonnet-5-5", connection: "anthropic-team" },
+    ])
+    expect(toSettings(saved, form)).toEqual(saved)
+    expect(toSettings(saved, { ...form, verifyConnection: INHERIT, specialistConnection: INHERIT }).llm).toEqual({
+      connection: "openai",
+      fallbackModels: saved.llm.fallbackModels,
+    })
+  })
+
+  it("holds back a per-model connection that is not saved", () => {
+    const form = {
+      ...toForm({}),
+      connection: "openai",
+      verifyConnection: "gone",
+      fallbackModels: [{ model: "openai/gpt-5", connection: "also-gone" }],
+    }
+    expect(validateForm(form, true, ["openai"])).toMatchObject({
+      verifyConnection: "Select a connection configured in Settings > API keys",
+      fallbackModels: "Select a connection configured in Settings > API keys",
+    })
+    expect(validateForm({ ...form, verifyConnection: PRIMARY, fallbackModels: [] }, true, ["openai"])).toEqual({})
   })
 })
 

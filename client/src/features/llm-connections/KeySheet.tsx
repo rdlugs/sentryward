@@ -12,10 +12,11 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Switch } from "@/components/ui/switch"
 import { TextField } from "@/features/auth/TextField"
 import { applyServerErrors } from "@/features/auth/applyServerErrors"
-import { useSaveApiKey, type ApiKey, type LlmProvider } from "./api"
+import { CONNECTION_NAME_PATTERN, useSaveApiKey, type ApiKey, type LlmProvider } from "./api"
+import { connectionLabel, suggestName } from "./format"
 import { LLM_PROVIDERS } from "./providers"
 
-type KeyInput = { apiKey: string; baseUrl: string }
+type KeyInput = { name: string; apiKey: string; baseUrl: string }
 
 function isHttpUrl(value: string) {
   try {
@@ -25,10 +26,27 @@ function isHttpUrl(value: string) {
   }
 }
 
-function keySchema(provider: LlmProvider, customHost: boolean) {
+// `taken` is set in add mode only: an existing connection keeps its name.
+function keySchema(provider: LlmProvider, customHost: boolean, taken?: string[]) {
   return z
-    .object({ apiKey: z.string().trim().max(500), baseUrl: z.string().trim().max(500) })
+    .object({ name: z.string().trim(), apiKey: z.string().trim().max(500), baseUrl: z.string().trim().max(500) })
     .superRefine((value, context) => {
+      if (taken && !CONNECTION_NAME_PATTERN.test(value.name)) {
+        context.addIssue({
+          code: "custom",
+          path: ["name"],
+          message: "Use up to 40 lowercase letters, digits and hyphens",
+        })
+      } else if (taken?.includes(value.name) || (taken && value.name === "order")) {
+        context.addIssue({ code: "custom", path: ["name"], message: "That name is already used" })
+      } else if (taken && Object.hasOwn(LLM_PROVIDERS, value.name) && value.name !== provider) {
+        // A provider id as a name means that provider's own connection.
+        context.addIssue({
+          code: "custom",
+          path: ["name"],
+          message: `That name is reserved for the ${value.name} provider`,
+        })
+      }
       if (provider !== "ollama" && value.apiKey.length < 8) {
         context.addIssue({ code: "custom", path: ["apiKey"], message: "That does not look like an API key" })
       }
@@ -38,28 +56,31 @@ function keySchema(provider: LlmProvider, customHost: boolean) {
     })
 }
 
-function KeyForm({ credential, onSaved }: { credential: ApiKey; onSaved: () => void }) {
+function KeyForm({ credential, taken, onSaved }: { credential: ApiKey; taken?: string[]; onSaved: () => void }) {
   const save = useSaveApiKey()
   const provider = LLM_PROVIDERS[credential.provider]
   const ollama = credential.provider === "ollama"
   const [customHost, setCustomHost] = useState(ollama || Boolean(credential.baseUrl))
   const [advanced, setAdvanced] = useState(false)
   const form = useForm<KeyInput>({
-    resolver: zodResolver(keySchema(credential.provider, customHost)),
+    resolver: zodResolver(keySchema(credential.provider, customHost, taken)),
     defaultValues: {
+      name: credential.name,
       apiKey: "",
       baseUrl: credential.baseUrl ?? provider.defaultBaseUrl ?? "",
     },
   })
 
   async function onSubmit(values: KeyInput) {
+    const name = taken ? values.name.trim() : credential.name
     try {
       await save.mutateAsync({
+        name,
         provider: credential.provider,
         apiKey: values.apiKey.trim() || undefined,
         baseUrl: customHost ? values.baseUrl.trim() : undefined,
       })
-      toast.success(`${provider.label} connection verified and saved`)
+      toast.success(`${provider.label} connection ${name} verified and saved`)
       onSaved()
     } catch (error) {
       applyServerErrors(error, form.setError)
@@ -86,8 +107,20 @@ function KeyForm({ credential, onSaved }: { credential: ApiKey; onSaved: () => v
     />
   )
 
+  // Configs name the connection a model runs on, so a new one is named once,
+  // here; the name of a saved one is fixed.
+  const nameField = taken && (
+    <FieldGroup>
+      <TextField control={form.control} name="name" label="Name" autoComplete="off" placeholder={credential.provider} />
+      <FieldDescription>
+        How model settings and <code>.sentryward.yaml</code> refer to this connection. It can't be changed later.
+      </FieldDescription>
+    </FieldGroup>
+  )
+
   return (
     <form onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-5">
+      {nameField}
       {ollama ? (
         // The host is the connection for Ollama, so it leads and is always shown.
         <FieldGroup>
@@ -138,7 +171,10 @@ function KeyForm({ credential, onSaved }: { credential: ApiKey; onSaved: () => v
 
 function sheetTitle(credential: ApiKey) {
   const { label } = LLM_PROVIDERS[credential.provider]
-  if (credential.stored) return credential.provider === "ollama" ? "Update Ollama connection" : `Replace ${label} key`
+  if (credential.stored) {
+    const name = connectionLabel(credential, label)
+    return credential.provider === "ollama" ? `Update ${name}` : `Replace ${name} key`
+  }
   return credential.serverDefault ? `Use your own ${label} key` : `Connect ${label}`
 }
 
@@ -183,14 +219,27 @@ function ProviderNote({ credential }: { credential: ApiKey }) {
   )
 }
 
-// Add mode: the providers with nothing stored, so connecting one never
-// replaces a key by surprise. One the privacy policy refuses can be seen but
-// not picked.
-function AddForm({ choices, onSaved }: { choices: ApiKey[]; onSaved: () => void }) {
+// Add mode: any provider, under a new name, so connecting one never replaces
+// a key by surprise and a provider can have several connections (two
+// OpenAI-compatible hosts, say). One the privacy policy refuses can be seen
+// but not picked.
+function AddForm({ choices, taken, onSaved }: { choices: ApiKey[]; taken: string[]; onSaved: () => void }) {
   const [selected, setSelected] = useState<LlmProvider | undefined>(
-    () => choices.find((choice) => !choice.blocked)?.provider,
+    () => choices.find((choice) => !choice.blocked && !choice.stored)?.provider ?? choices.find((choice) => !choice.blocked)?.provider,
   )
-  const credential = choices.find((choice) => choice.provider === selected)
+  const choice = choices.find((item) => item.provider === selected)
+  // A new connection: the provider's card when it has none saved, otherwise a
+  // fresh one beside the saved ones.
+  const credential: ApiKey | undefined = choice && {
+    ...choice,
+    id: null,
+    name: suggestName(choice.provider, taken),
+    stored: false,
+    last4: null,
+    undecryptable: false,
+    baseUrl: null,
+    updatedAt: null,
+  }
   return (
     <>
       <Field>
@@ -200,24 +249,26 @@ function AddForm({ choices, onSaved }: { choices: ApiKey[]; onSaved: () => void 
           value={selected}
           onValueChange={(value) => setSelected(value as LlmProvider)}
           placeholder="Choose a provider"
-          options={choices.map((choice) => ({
-            value: choice.provider,
-            label: LLM_PROVIDERS[choice.provider].label,
-            icon: LLM_PROVIDERS[choice.provider].icon,
-            disabled: choice.blocked,
-            description: choice.blocked
+          options={choices.map((item) => ({
+            value: item.provider,
+            label: LLM_PROVIDERS[item.provider].label,
+            icon: LLM_PROVIDERS[item.provider].icon,
+            disabled: item.blocked,
+            description: item.blocked
               ? "Blocked by policy"
-              : choice.serverDefault
-                ? "Replaces the server's key"
-                : undefined,
+              : item.stored
+                ? "Adds another connection"
+                : item.serverDefault
+                  ? "Replaces the server's key"
+                  : undefined,
           }))}
         />
       </Field>
       {credential && (
         <>
           <ProviderNote credential={credential} />
-          {/* Keyed by provider so each pick starts from its own default host. */}
-          <KeyForm key={credential.provider} credential={credential} onSaved={onSaved} />
+          {/* Keyed by provider so each pick starts from its own default host and name. */}
+          <KeyForm key={credential.provider} credential={credential} taken={taken} onSaved={onSaved} />
         </>
       )}
     </>
@@ -230,12 +281,16 @@ function AddForm({ choices, onSaved }: { choices: ApiKey[]; onSaved: () => void 
 export function KeySheet({
   credential,
   choices,
+  taken = [],
   open,
   onOpenChange,
 }: {
   credential: ApiKey | null
-  // The providers with nothing stored, for add mode (credential null).
+  // One per provider, for add mode (credential null): its card when nothing
+  // is stored for it, otherwise one of its saved connections.
   choices?: ApiKey[]
+  // The names already used, for add mode.
+  taken?: string[]
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -267,7 +322,7 @@ export function KeySheet({
                 <SheetDescription>Connect an LLM provider for reviews. Keys are encrypted at rest.</SheetDescription>
               </SheetHeader>
               <div className="flex flex-col gap-6 px-4 pb-4">
-                <AddForm choices={choices} onSaved={close} />
+                <AddForm choices={choices} taken={taken} onSaved={close} />
               </div>
             </>
           )

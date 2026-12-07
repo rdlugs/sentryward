@@ -201,11 +201,12 @@ describe("/api/settings/api-keys", () => {
     expect(res.status).toBe(200);
     expect(res.body.key).toMatchObject({ provider: "ollama", stored: true, last4: null });
     const stored = await prisma.llmCredential.findFirstOrThrow({ where: { workspaceId } });
-    expect(stored).toMatchObject({ provider: "ollama", encryptedKey: null });
+    expect(stored).toMatchObject({ name: "ollama", provider: "ollama", encryptedKey: null });
     expect(await llmCredentialsFor(workspaceId)).toEqual({
       keys: {},
-      baseUrls: { ollama: "http://host.docker.internal:11434/v1" },
-      connections: { ollama: { apiKey: undefined, baseUrl: "http://host.docker.internal:11434/v1" } },
+      connections: { ollama: { provider: "ollama", baseUrl: "http://host.docker.internal:11434/v1" } },
+      keyErrors: {},
+      legacyKeys: {},
     });
   });
 
@@ -263,37 +264,188 @@ describe("/api/settings/api-keys", () => {
   });
 });
 
+describe("named LLM connections", () => {
+  const okFetch = () =>
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })));
+  const save = (name: string, body: Record<string, unknown>) =>
+    request(app).put(`/api/settings/api-keys/${name}`).set("Cookie", cookie).send(body);
+
+  it("stores two connections of one provider, each with its own host, and lists both by name", async () => {
+    okFetch();
+    expect((await save("openai", { apiKey: "sk-openai-1111" })).status).toBe(200);
+    const proxy = await save("openai-proxy", { provider: "openai", apiKey: "proxy-key-2222", baseUrl: "http://proxy.test/v1" });
+
+    expect(proxy.status).toBe(200);
+    expect(proxy.body.key).toMatchObject({ name: "openai-proxy", provider: "openai", baseUrl: "http://proxy.test/v1" });
+    const list = await request(app).get("/api/settings/api-keys").set("Cookie", cookie);
+    const openai = list.body.keys.filter((key: { provider: string }) => key.provider === "openai");
+    expect(openai.map((key: { name: string; last4: string }) => [key.name, key.last4])).toEqual([
+      ["openai", "1111"],
+      ["openai-proxy", "2222"],
+    ]);
+    const credentials = await llmCredentialsFor(workspaceId);
+    expect(credentials.connections["openai-proxy"]).toEqual({
+      provider: "openai",
+      apiKey: "proxy-key-2222",
+      baseUrl: "http://proxy.test/v1",
+    });
+    // The connection named after the provider supplies its default key.
+    expect(credentials.keys.openai).toBe("sk-openai-1111");
+  });
+
+  it("refuses a new name without a provider, a provider change, and a reserved name", async () => {
+    okFetch();
+    expect((await save("my-proxy", { apiKey: "sk-openai-1111" })).body.errors).toEqual({ provider: ["Choose a provider"] });
+    expect((await save("openai", { apiKey: "sk-openai-1111" })).status).toBe(200);
+    expect((await save("openai", { provider: "anthropic", apiKey: "sk-ant-11111" })).body.errors).toEqual({
+      provider: ["A connection's provider can't be changed"],
+    });
+    expect((await save("order", { provider: "openai", apiKey: "sk-openai-1111" })).status).toBe(400);
+    expect(await prisma.llmCredential.count({ where: { workspaceId } })).toBe(1);
+  });
+
+  it("answers status, models and removal by name", async () => {
+    okFetch();
+    await save("openai-proxy", { provider: "openai", apiKey: "proxy-key-2222", baseUrl: "http://proxy.test/v1" });
+
+    const models = await request(app).get("/api/settings/api-keys/openai-proxy/models").set("Cookie", cookie);
+    expect(models.status).toBe(200);
+    expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).toBe("http://proxy.test/v1/models");
+    expect((await request(app).get("/api/settings/api-keys/openai/models").set("Cookie", cookie)).status).toBe(404);
+
+    expect((await request(app).delete("/api/settings/api-keys/openai-proxy").set("Cookie", cookie)).status).toBe(204);
+    expect(await prisma.llmCredential.count({ where: { workspaceId } })).toBe(0);
+  });
+
+  it("keeps a provider id as a name for that provider's own connection", async () => {
+    okFetch();
+    expect((await save("openai", { provider: "anthropic", apiKey: "sk-ant-11111" })).body.errors).toEqual({
+      name: ["That name is reserved for the openai provider"],
+    });
+    expect((await save("openai", { provider: "openai", apiKey: "sk-openai-1111" })).status).toBe(200);
+    expect(await prisma.llmCredential.count({ where: { workspaceId } })).toBe(1);
+  });
+
+  it("answers 404 when the connection is deleted while its key is being checked", async () => {
+    okFetch();
+    await save("openai-2", { provider: "openai", apiKey: "sk-openai-1111" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await prisma.llmCredential.deleteMany({ where: { workspaceId, name: "openai-2" } });
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }),
+    );
+
+    const res = await save("openai-2", { apiKey: "sk-openai-2222" });
+    expect(res.status).toBe(404);
+  });
+
+  it("keeps capabilities on removal while another connection reaches the same host", async () => {
+    okFetch();
+    await save("openai", { apiKey: "sk-openai-1111" });
+    await save("openai-2", { provider: "openai", apiKey: "sk-openai-2222" });
+    await prisma.llmCapability.create({
+      data: { workspaceId, provider: "openai", endpoint: "", model: "openai/gpt-x", source: "probe", tools: true },
+    });
+    const remove = (name: string) => request(app).delete(`/api/settings/api-keys/${name}`).set("Cookie", cookie);
+
+    expect((await remove("openai-2")).status).toBe(204);
+    expect(await prisma.llmCapability.count({ where: { workspaceId } })).toBe(1);
+    expect((await remove("openai")).status).toBe(204);
+    expect(await prisma.llmCapability.count({ where: { workspaceId } })).toBe(0);
+  });
+
+  it("keeps a sibling's capabilities when a connection of the same provider is added", async () => {
+    okFetch();
+    await save("openai", { apiKey: "sk-openai-1111" });
+    await prisma.llmCapability.create({
+      data: { workspaceId, provider: "openai", endpoint: "", model: "openai/gpt-x", source: "probe", tools: true },
+    });
+
+    // Another host, then another official connection: neither may erase what
+    // was found through the openai connection's official API.
+    expect((await save("openai-proxy", { provider: "openai", apiKey: "sk-proxy-1111", baseUrl: "http://proxy.test/v1" })).status).toBe(200);
+    expect((await save("openai-2", { provider: "openai", apiKey: "sk-openai-2222" })).status).toBe(200);
+    expect(await prisma.llmCapability.count({ where: { workspaceId } })).toBe(1);
+
+    // Re-keying the only connection on a host still starts that host over.
+    await prisma.llmCapability.create({
+      data: { workspaceId, provider: "openai", endpoint: "http://proxy.test/v1", model: "openai/gpt-y", source: "probe", tools: true },
+    });
+    expect((await save("openai-proxy", { apiKey: "sk-proxy-2222", baseUrl: "http://proxy.test/v1" })).status).toBe(200);
+    expect(await prisma.llmCapability.findMany({ where: { workspaceId }, select: { model: true } })).toEqual([
+      { model: "openai/gpt-x" },
+    ]);
+  });
+
+  it("takes a removed connection out of the saved order", async () => {
+    okFetch();
+    await save("work", { provider: "openai", apiKey: "sk-work-1111" });
+    await save("openai", { apiKey: "sk-openai-1111" });
+    await prisma.workspace.update({ where: { id: workspaceId }, data: { llmConnectionOrder: ["work", "openai"] } });
+
+    expect((await request(app).delete("/api/settings/api-keys/work").set("Cookie", cookie)).status).toBe(204);
+    expect((await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId } })).llmConnectionOrder).toEqual(["openai"]);
+  });
+
+  it("gives the legacy endpoint only the provider-named connection's key, not a sibling's", async () => {
+    await prisma.llmCredential.create({
+      data: { workspaceId, name: "openai-backup", provider: "openai", encryptedKey: encrypt("sk-backup-1111") },
+    });
+
+    const credentials = await llmCredentialsFor(workspaceId);
+    expect(credentials.keys.openai).toBe("sk-backup-1111");
+    expect(credentials.legacyKeys.openai).toBeUndefined();
+  });
+
+  it("does not let a sibling's key stand in for an unreadable provider-named connection", async () => {
+    await prisma.llmCredential.createMany({
+      data: [
+        { workspaceId, name: "openai", provider: "openai", encryptedKey: encryptWithOtherKey("sk-openai-old-1") },
+        { workspaceId, name: "openai-2", provider: "openai", encryptedKey: encrypt("sk-openai-2222") },
+      ],
+    });
+
+    const credentials = await llmCredentialsFor(workspaceId);
+    expect(credentials.keys.openai).toBeUndefined();
+    expect(credentials.keyErrors.openai).toMatch("The stored openai API key can't be decrypted");
+    expect(credentials.connections["openai-2"]!.apiKey).toBe("sk-openai-2222");
+  });
+});
+
 describe("PUT /api/settings/api-keys/order", () => {
-  const providers = async (asCookie = cookie) =>
+  const names = async (asCookie = cookie) =>
     (await request(app).get("/api/settings/api-keys").set("Cookie", asCookie)).body.keys.map(
-      (key: { provider: string }) => key.provider,
+      (key: { name: string }) => key.name,
     );
   const reorder = (order: unknown) =>
-    request(app).put("/api/settings/api-keys/order").set("Cookie", cookie).send({ providers: order });
+    request(app).put("/api/settings/api-keys/order").set("Cookie", cookie).send({ names: order });
 
-  it("lists providers in the saved order, stored or not", async () => {
-    expect(await providers()).toEqual(["anthropic", "openai", "google", "ollama"]);
-    await prisma.llmCredential.create({ data: { workspaceId, provider: "google", encryptedKey: encrypt("g-key") } });
+  it("lists connections and unsaved providers in the saved order", async () => {
+    expect(await names()).toEqual(["anthropic", "openai", "google", "ollama"]);
+    await prisma.llmCredential.create({ data: { workspaceId, name: "google", provider: "google", encryptedKey: encrypt("g-key") } });
 
     expect((await reorder(["ollama", "google", "anthropic", "openai"])).status).toBe(204);
 
-    expect(await providers()).toEqual(["ollama", "google", "anthropic", "openai"]);
+    expect(await names()).toEqual(["ollama", "google", "anthropic", "openai"]);
   });
 
-  it("puts providers the saved order misses after it and skips ones it no longer knows", async () => {
-    // As left by an older provider list.
-    await prisma.workspace.update({ where: { id: workspaceId }, data: { llmProviderOrder: ["retired", "google"] } });
+  it("puts connections the saved order misses after it and skips names it no longer knows", async () => {
+    // As left by an older provider list, or by a connection since removed.
+    await prisma.workspace.update({ where: { id: workspaceId }, data: { llmConnectionOrder: ["retired", "google"] } });
+    await prisma.llmCredential.create({ data: { workspaceId, name: "openai-proxy", provider: "openai", encryptedKey: encrypt("sk-proxy-key") } });
 
-    expect(await providers()).toEqual(["google", "anthropic", "openai", "ollama"]);
+    // A saved connection comes before the cards of providers without one.
+    expect(await names()).toEqual(["google", "openai-proxy", "anthropic", "ollama"]);
   });
 
   it.each([
-    ["a partial list", ["anthropic", "openai"]],
-    ["a repeated provider", ["anthropic", "anthropic", "openai", "google"]],
-    ["an unknown provider", ["anthropic", "openai", "google", "mistral"]],
+    ["a repeated name", ["anthropic", "anthropic", "openai", "google"]],
+    ["an invalid name", ["anthropic", "Open AI"]],
   ])("400s on %s", async (_case, order) => {
     expect((await reorder(order)).status).toBe(400);
-    expect((await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId } })).llmProviderOrder).toEqual([]);
+    expect((await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId } })).llmConnectionOrder).toEqual([]);
   });
 
   it("keeps each workspace's order to itself", async () => {
@@ -301,7 +453,7 @@ describe("PUT /api/settings/api-keys/order", () => {
 
     await reorder(["ollama", "google", "anthropic", "openai"]);
 
-    expect(await providers(other.cookie)).toEqual(["anthropic", "openai", "google", "ollama"]);
+    expect(await names(other.cookie)).toEqual(["anthropic", "openai", "google", "ollama"]);
   });
 
   it("refuses workspace members who are not admins", async () => {
@@ -313,20 +465,20 @@ describe("PUT /api/settings/api-keys/order", () => {
       .put("/api/settings/api-keys/order")
       .set("Cookie", cookie)
       .set(...inWorkspace(team.id))
-      .send({ providers: ["ollama", "google", "anthropic", "openai"] });
+      .send({ names: ["ollama", "google", "anthropic", "openai"] });
 
     expect(res.status).toBe(403);
-    expect((await prisma.workspace.findUniqueOrThrow({ where: { id: team.id } })).llmProviderOrder).toEqual([]);
+    expect((await prisma.workspace.findUniqueOrThrow({ where: { id: team.id } })).llmConnectionOrder).toEqual([]);
   });
 });
 
 describe("a key saved under another ENCRYPTION_KEY", () => {
   beforeEach(async () => {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "anthropic", encryptedKey: encryptWithOtherKey("sk-ant-old-1234") },
+      data: { workspaceId, name: "anthropic", provider: "anthropic", encryptedKey: encryptWithOtherKey("sk-ant-old-1234") },
     });
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "openai", encryptedKey: encrypt("sk-openai-5678") },
+      data: { workspaceId, name: "openai", provider: "openai", encryptedKey: encrypt("sk-openai-5678") },
     });
   });
 
@@ -364,17 +516,20 @@ describe("a key saved under another ENCRYPTION_KEY", () => {
     expect((await request(app).delete("/api/settings/api-keys/anthropic").set("Cookie", cookie)).status).toBe(204);
   });
 
-  it("fails a review's credential lookup with a readable message", async () => {
-    await expect(llmCredentialsFor(workspaceId)).rejects.toThrow(
-      "The stored anthropic API key can't be decrypted; re-enter it in Settings > API keys",
-    );
+  it("marks only that connection unusable in a review's credential lookup, with a readable message", async () => {
+    const credentials = await llmCredentialsFor(workspaceId);
+    expect(credentials.connections.anthropic).toEqual({
+      provider: "anthropic",
+      error: "The stored anthropic API key can't be decrypted; re-enter it in Settings > API keys",
+    });
+    expect(credentials.connections.openai).toEqual({ provider: "openai", apiKey: "sk-openai-5678" });
   });
 });
 
 describe("GET /api/settings/api-keys/:provider/status", () => {
   async function storeCredential() {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "anthropic", encryptedKey: encrypt("sk-ant-secret-1234") },
+      data: { workspaceId, name: "anthropic", provider: "anthropic", encryptedKey: encrypt("sk-ant-secret-1234") },
     });
   }
 
@@ -424,7 +579,7 @@ describe("GET /api/settings/api-keys/:provider/status", () => {
   it("does not check another user's credential", async () => {
     const other = await createUser("other@example.com");
     await prisma.llmCredential.create({
-      data: { workspaceId: other.workspace.id, provider: "anthropic", encryptedKey: encrypt("sk-ant-other-1234") },
+      data: { workspaceId: other.workspace.id, name: "anthropic", provider: "anthropic", encryptedKey: encrypt("sk-ant-other-1234") },
     });
 
     const res = await request(app).get("/api/settings/api-keys/anthropic/status").set("Cookie", cookie);
@@ -433,10 +588,12 @@ describe("GET /api/settings/api-keys/:provider/status", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("rejects an unknown provider", async () => {
-    const res = await request(app).get("/api/settings/api-keys/mistral/status").set("Cookie", cookie);
+  it("404s on a name with no connection and 400s on one no connection could have", async () => {
+    const missing = await request(app).get("/api/settings/api-keys/mistral/status").set("Cookie", cookie);
+    const invalid = await request(app).get("/api/settings/api-keys/Not%20A%20Name/status").set("Cookie", cookie);
 
-    expect(res.status).toBe(400);
+    expect(missing.status).toBe(404);
+    expect(invalid.status).toBe(400);
   });
 });
 
@@ -447,7 +604,7 @@ describe("GET /api/settings/api-keys/:provider/models", () => {
 
   it("lists the connection's models prefixed with its provider, without exposing the key", async () => {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "anthropic", encryptedKey: encrypt("sk-ant-secret-1234") },
+      data: { workspaceId, name: "anthropic", provider: "anthropic", encryptedKey: encrypt("sk-ant-secret-1234") },
     });
     hostReturns({ data: [{ id: "claude-sonnet-5-5" }, { id: "claude-haiku-4-5" }, { id: "claude-sonnet-5-5" }] });
 
@@ -462,7 +619,7 @@ describe("GET /api/settings/api-keys/:provider/models", () => {
   });
 
   it("keeps only Gemini models that generate content", async () => {
-    await prisma.llmCredential.create({ data: { workspaceId, provider: "google", encryptedKey: encrypt("AIza-key-9999") } });
+    await prisma.llmCredential.create({ data: { workspaceId, name: "google", provider: "google", encryptedKey: encrypt("AIza-key-9999") } });
     hostReturns({
       models: [
         { name: "models/gemini-3-pro", supportedGenerationMethods: ["generateContent", "countTokens"] },
@@ -477,14 +634,14 @@ describe("GET /api/settings/api-keys/:provider/models", () => {
 
   it("drops OpenAI's non-chat models from its official API but not from a proxy", async () => {
     const data = [{ id: "gpt-5" }, { id: "text-embedding-3-large" }, { id: "whisper-1" }];
-    await prisma.llmCredential.create({ data: { workspaceId, provider: "openai", encryptedKey: encrypt("sk-openai-1234") } });
+    await prisma.llmCredential.create({ data: { workspaceId, name: "openai", provider: "openai", encryptedKey: encrypt("sk-openai-1234") } });
     hostReturns({ data });
 
     const official = await request(app).get("/api/settings/api-keys/openai/models").set("Cookie", cookie);
     expect(official.body).toEqual({ models: ["openai/gpt-5"] });
 
     await prisma.llmCredential.update({
-      where: { workspaceId_provider: { workspaceId, provider: "openai" } },
+      where: { workspaceId_name: { workspaceId, name: "openai" } },
       data: { baseUrl: "https://proxy.example.com/v1" },
     });
     const proxied = await request(app).get("/api/settings/api-keys/openai/models").set("Cookie", cookie);
@@ -494,7 +651,7 @@ describe("GET /api/settings/api-keys/:provider/models", () => {
 
   it("answers 400 when the host rejects the key", async () => {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "anthropic", encryptedKey: encrypt("sk-ant-secret-1234") },
+      data: { workspaceId, name: "anthropic", provider: "anthropic", encryptedKey: encrypt("sk-ant-secret-1234") },
     });
     hostReturns({}, 401);
 
@@ -506,7 +663,7 @@ describe("GET /api/settings/api-keys/:provider/models", () => {
   it("returns 404 without a stored credential, including another user's", async () => {
     const other = await createUser("other@example.com");
     await prisma.llmCredential.create({
-      data: { workspaceId: other.workspace.id, provider: "anthropic", encryptedKey: encrypt("sk-ant-other-1234") },
+      data: { workspaceId: other.workspace.id, name: "anthropic", provider: "anthropic", encryptedKey: encrypt("sk-ant-other-1234") },
     });
 
     const res = await request(app).get("/api/settings/api-keys/anthropic/models").set("Cookie", cookie);
@@ -597,7 +754,7 @@ describe("DELETE /api/settings/account", () => {
   });
 
   it("deletes the user with everything they own and signs them out", async () => {
-    await prisma.llmCredential.create({ data: { workspaceId, provider: "anthropic", encryptedKey: "x" } });
+    await prisma.llmCredential.create({ data: { workspaceId, name: "anthropic", provider: "anthropic", encryptedKey: "x" } });
     await prisma.forgeConnection.create({
       data: { workspaceId, provider: "gitlab", host: "gitlab.com", kind: "token", accountLogin: "dev" },
     });
@@ -651,7 +808,7 @@ describe("POST /api/settings/api-keys/:provider/test", () => {
 
   async function storeOllama() {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "ollama", encryptedKey: encrypt("ollama-secret-1234"), baseUrl: "http://ollama.test/v1" },
+      data: { workspaceId, name: "ollama", provider: "ollama", encryptedKey: encrypt("ollama-secret-1234"), baseUrl: "http://ollama.test/v1" },
     });
   }
 
@@ -696,7 +853,7 @@ describe("POST /api/settings/api-keys/:provider/test", () => {
 
   it("refuses another provider's model on an official API", async () => {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "anthropic", encryptedKey: encrypt("sk-ant-secret-1234") },
+      data: { workspaceId, name: "anthropic", provider: "anthropic", encryptedKey: encrypt("sk-ant-secret-1234") },
     });
 
     const res = await testModel("anthropic", "openai/gpt-5");
@@ -718,7 +875,7 @@ describe("POST /api/settings/api-keys/:provider/test", () => {
   it("returns 404 without a stored credential, including another workspace's", async () => {
     const other = await createUser("other@example.com");
     await prisma.llmCredential.create({
-      data: { workspaceId: other.workspace.id, provider: "anthropic", encryptedKey: encrypt("sk-ant-other-1234") },
+      data: { workspaceId: other.workspace.id, name: "anthropic", provider: "anthropic", encryptedKey: encrypt("sk-ant-other-1234") },
     });
 
     const res = await testModel("anthropic", "anthropic/claude-sonnet-5-5");
@@ -756,7 +913,7 @@ describe("privacy policy on LLM connections", () => {
 
   it("reports a stored connection the policy now refuses as blocked, without calling it", async () => {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "anthropic", encryptedKey: encrypt("sk-ant-secret-1234") },
+      data: { workspaceId, name: "anthropic", provider: "anthropic", encryptedKey: encrypt("sk-ant-secret-1234") },
     });
     await prisma.workspacePrivacy.create({ data: { workspaceId, allowedProviders: ["ollama"] } });
 
@@ -785,7 +942,7 @@ describe("privacy policy on LLM connections", () => {
 
   it("refuses to test a model the policy does not allow", async () => {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "ollama", encryptedKey: encrypt("k-12345678"), baseUrl: "http://ollama.test/v1" },
+      data: { workspaceId, name: "ollama", provider: "ollama", encryptedKey: encrypt("k-12345678"), baseUrl: "http://ollama.test/v1" },
     });
     await prisma.workspacePrivacy.create({ data: { workspaceId, allowedProviders: ["anthropic"] } });
 
@@ -798,7 +955,7 @@ describe("privacy policy on LLM connections", () => {
 
   it("records a connection test and its probe in the audit log", async () => {
     await prisma.llmCredential.create({
-      data: { workspaceId, provider: "ollama", encryptedKey: encrypt("k-12345678"), baseUrl: "http://ollama.test/v1" },
+      data: { workspaceId, name: "ollama", provider: "ollama", encryptedKey: encrypt("k-12345678"), baseUrl: "http://ollama.test/v1" },
     });
     vi.stubGlobal(
       "fetch",

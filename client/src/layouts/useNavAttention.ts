@@ -23,7 +23,7 @@ export function useNavAttention(pathname: string): Record<string, NavAttention |
   // the LLM Connections page.
   const keys = (useApiKeys().data?.keys ?? EMPTY).filter((key) => key.stored)
   const keyStatuses = useApiKeyStatuses(keys.filter(isCheckable), { live: false })
-  const llmUnhealthy = keys.some((key) => needsAttention(key, keyStatuses[key.provider]))
+  const llmUnhealthy = keys.some((key) => needsAttention(key, keyStatuses[key.name]))
 
   // Only admins see the page, and only they may read the list.
   const { workspace } = useAuth()

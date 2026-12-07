@@ -4,13 +4,13 @@ import { prisma } from "../lib/prisma.ts";
 import { resolveDashboardLayers } from "../review/config/load.ts";
 import type { Rule } from "../review/config/schema.ts";
 import { preselect, repoLabel, storedEvidence, validateSuggestions, type EvidenceItem, type ScopedRule } from "../review/learn/suggest.ts";
-import { abortableGenerate, createGenerate, modelChain, type ApiKeys, type Endpoint, type Generate, type ProviderBaseUrls } from "../review/llm/providers.ts";
+import { abortableGenerate, createGenerate, type ApiKeys, type Endpoint, type Generate, type ProviderBaseUrls } from "../review/llm/providers.ts";
 import { suggestRules } from "../review/llm/ruleSuggest.ts";
 import { llmCredentialsFor } from "../services/llm.ts";
-import { auditedGenerate } from "../services/llmAudit.ts";
-import { guardModels, policyFor, type EffectivePolicy } from "../services/privacyPolicy.ts";
+import { policyFor, type EffectivePolicy } from "../services/privacyPolicy.ts";
 import { CLOSE_CHECK_INTERVAL_MS, watchForClose } from "./closeWatch.ts";
-import { resolveLlm, type LlmCredentials } from "./llmEndpoint.ts";
+import type { LlmCredentials } from "./llmRoutes.ts";
+import { reviewChainStack } from "./llmStack.ts";
 import { ruleHistoryCutoff } from "./retention.ts";
 
 // Drafts team rules from a workspace's review history (review/learn/suggest.ts)
@@ -210,13 +210,9 @@ export async function workspaceSuggestModel(
   deps: Pick<RuleSuggestionDeps, "credentialsFor" | "resolveHost">,
 ) {
   const config = resolveDashboardLayers({ globalSettings: reviewSettings, followGlobal: true }).config;
-  const model = modelChain(config.llm, "review")[0]!;
-  const llm = resolveLlm(config, [model], await deps.credentialsFor(workspaceId));
-  const guard = await guardModels(policy, [model, ...llm.fallbackModels], llm.endpoint, llm.baseUrls, deps.resolveHost);
-  const refused = guard.rejected.get(model);
-  if (refused) return { blocked: refused.message };
-  const fallbackModels = llm.fallbackModels.filter((fallback) => !guard.rejected.has(fallback));
-  return { config, llm, guard, fallbackModels };
+  const stack = await reviewChainStack(config, await deps.credentialsFor(workspaceId), policy, deps.resolveHost);
+  if ("blocked" in stack) return { blocked: stack.blocked.message };
+  return stack;
 }
 
 // Takes a client so the save can read the rules again inside its transaction.
@@ -296,7 +292,6 @@ export async function suggestForWorkspace(workspaceId: string, token: string, no
     console.log("[worker] rule suggestions for workspace %s blocked by its privacy policy: %s", workspaceId, setup.blocked);
     return { workspaceId, outcome: "blocked", reason: setup.blocked };
   }
-  const { config, llm, guard, fallbackModels } = setup;
   const known = await knownRules(prisma, workspaceId, workspace.reviewSettings);
 
   // Suggestions may have been turned off since the claim, and the stored
@@ -309,16 +304,16 @@ export async function suggestForWorkspace(workspaceId: string, token: string, no
     async () => !(await claimStillCurrent(prisma, workspaceId, token)),
     deps.claimCheckIntervalMs ?? CLOSE_CHECK_INTERVAL_MS,
   );
-  const generate = auditedGenerate(abortableGenerate(deps.generateFor(llm.keys, llm.endpoint, llm.baseUrls), watch.signal), guard.target, {
-    workspaceId,
-    workspaceName: workspace.name,
-  }, guard);
+  const generate = setup.generate(
+    (route) => abortableGenerate(deps.generateFor(route.keys, route.endpoint, route.baseUrls), watch.signal),
+    { workspaceId, workspaceName: workspace.name },
+  );
   let result: Awaited<ReturnType<typeof suggestRules>>;
   try {
     result = await suggestRules(
       generate,
       { evidence, existingRules: known.existingRules, discarded: known.discarded },
-      { ...config, llm: { ...config.llm, fallbackModels } },
+      setup.config,
     );
   } catch (err) {
     if (watch.signal.aborted) return { workspaceId, outcome: "turned_off" };

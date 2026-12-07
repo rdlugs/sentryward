@@ -72,9 +72,10 @@ model Workspace {
   // Global review config: a ConfigOverride applied to every repository that
   // follows it (and beneath the overrides of those that do not).
   reviewSettings   Json     @default("{}") @map("review_settings")
-  // The LLM Connections page's dragged order of provider names. Kept here, not
-  // on llm_credentials, because a provider without a stored key has a card too.
-  llmProviderOrder String[] @default([]) @map("llm_provider_order")
+  // The LLM Connections page's order of connection names. The column predates
+  // names and held provider ids, which are the names existing connections
+  // were migrated to, so the stored order keeps its meaning.
+  llmConnectionOrder String[] @default([]) @map("llm_provider_order")
   // Notification targets are paused after this many deliveries in a row fail
   // for good (retries exhausted or refused); 0 never pauses them.
   notifyAutoPauseAfter Int  @default(5) @map("notify_auto_pause_after")
@@ -965,6 +966,10 @@ model RememberRequest {
 model LlmCredential {
   id           String   @id @default(uuid()) @db.Uuid
   workspaceId  String   @map("workspace_id") @db.Uuid
+  // Unique per workspace and fixed once created: configs (dashboard settings
+  // and .sentryward.yaml) refer to a connection by this name. Connections
+  // saved before names existed are named after their provider.
+  name         String
   provider     String
   encryptedKey String?  @map("encrypted_key")
   baseUrl      String?  @map("base_url")
@@ -973,7 +978,8 @@ model LlmCredential {
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
-  @@unique([workspaceId, provider])
+  @@unique([workspaceId, name])
+  @@index([workspaceId, provider])
   @@map("llm_credentials")
 }
 

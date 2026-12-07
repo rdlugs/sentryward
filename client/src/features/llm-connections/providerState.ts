@@ -12,11 +12,11 @@ export const ATTENTION: Partial<Record<ConnectionState, string>> = {
   unverified: "bg-amber-500/5 hover:bg-amber-500/10",
 }
 
-// One provider's check, read per row so each shows when it last ran and can
+// One connection's check, read per row so each shows when it last ran and can
 // run it again. Shares its cache entry with the table's useApiKeyStatuses.
 export function useProviderState(apiKey: ApiKey) {
   const checkable = isCheckable(apiKey)
-  const { status, checkedAt, isFetching, refetch } = useApiKeyStatus(apiKey.provider, { enabled: checkable })
+  const { status, checkedAt, isFetching, refetch } = useApiKeyStatus(apiKey.name, { enabled: checkable })
   // The last result stays up while a check reruns, as in the header and the
   // sidebar; only the recheck controls show the run.
   return {

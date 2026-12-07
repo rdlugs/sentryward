@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { connectionNameSchema } from "../review/config/schema.ts";
 import { PROVIDERS } from "../review/llm/providers.ts";
 
 export const updateProfileSchema = z
@@ -24,20 +25,24 @@ export const changePasswordSchema = z
     path: ["confirmPassword"],
   });
 
-export const apiKeyParamsSchema = z.object({ provider: z.enum(PROVIDERS) });
+// A connection's name; a provider id names the first connection of that
+// provider (and every connection saved before names existed).
+export const apiKeyParamsSchema = z.object({ name: connectionNameSchema });
 
-// Every provider, in the order to show them. The whole list, so none is left
-// to land somewhere nobody chose.
+// Connection names in the order to show them. Names the list leaves out (a
+// connection added since) follow in the order they were created.
 export const reorderApiKeysSchema = z.object({
-  providers: z
-    .array(z.enum(PROVIDERS))
-    .refine(
-      (providers) => providers.length === PROVIDERS.length && new Set(providers).size === providers.length,
-      "List each provider exactly once",
-    ),
+  names: z
+    .array(connectionNameSchema)
+    .max(200)
+    .refine((names) => new Set(names).size === names.length, "List each connection once"),
 });
 
+// Creates the connection when the name is new; `provider` may be left out
+// only when the name is a provider id. An existing connection keeps its
+// provider: a name refers to one kind of connection for as long as it exists.
 export const saveApiKeySchema = z.object({
+  provider: z.enum(PROVIDERS).optional(),
   apiKey: z.string().trim().max(500).optional(),
   baseUrl: z.url({ protocol: /^https?$/, error: "Enter an http or https URL" }).max(500).optional(),
 });
