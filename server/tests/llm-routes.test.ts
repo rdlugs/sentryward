@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type Config } from "../src/review/config/schema.ts";
-import { modelChain, type GenerateRequest, type GenerateResponse } from "../src/review/llm/providers.ts";
+import { languageModel, modelChain, type GenerateRequest, type GenerateResponse } from "../src/review/llm/providers.ts";
 import { resolveRoutes, type LlmCredentials } from "../src/worker/llmRoutes.ts";
 import { routedGenerate } from "../src/worker/llmStack.ts";
 
@@ -32,7 +32,7 @@ describe("resolveRoutes", () => {
 
     expect(routes.get("proxy")).toEqual({
       key: "proxy",
-      keys: credentials.keys,
+      keys: {},
       endpoint: { baseUrl: "http://proxy.test/v1", apiKey: "proxy-key" },
       baseUrls: {},
     });
@@ -117,9 +117,44 @@ describe("resolveRoutes", () => {
 
     expect(routes.get("")).toEqual({
       key: "",
-      keys: credentials.keys,
+      keys: {},
       endpoint: { baseUrl: "http://llm.internal/v1", apiKey: "env-anthropic" },
       baseUrls: {},
+    });
+  });
+
+  it("never sends another key to a connection's host that has none of its own", () => {
+    // A keyless LAN host picked for an Anthropic model, as a repo file may do.
+    const config = withLlm({
+      model: "anthropic/claude-sonnet-5-5",
+      connection: "anthropic",
+      walkthroughModel: "anthropic/claude-sonnet-5-5",
+      walkthroughConnection: "proxy-b",
+    });
+    const { routes } = resolveRoutes(config, primaryOf(config), credentials);
+    const route = routes.get("proxy-b")!;
+
+    expect(route.keys).toEqual({});
+    // The header the SDK would send to proxy-b's host.
+    const resolved = languageModel("anthropic/claude-sonnet-5-5", route.keys, route.endpoint, route.baseUrls);
+    const headers = (resolved.model as unknown as { config: { headers: () => Record<string, string> } }).config.headers();
+    expect(headers["x-api-key"]).toBe("unused");
+  });
+
+  it("uses only the legacy key for the legacy endpoint, not a sibling connection's", () => {
+    const config = withLlm({ baseUrl: "http://llm.internal/v1", endpointKey: "openai" });
+    // Only openai-backup holds an OpenAI key: the openai connection was deleted.
+    const sibling: LlmCredentials = {
+      keys: { openai: "sk-backup" },
+      legacyKeys: {},
+      connections: { "openai-backup": { provider: "openai", apiKey: "sk-backup" } },
+    };
+    expect(() => resolveRoutes(config, primaryOf(config), sibling)).toThrow("No API key for openai");
+
+    const own = { ...sibling, legacyKeys: { openai: "sk-own" } };
+    expect(resolveRoutes(config, primaryOf(config), own).routes.get("")!.endpoint).toEqual({
+      baseUrl: "http://llm.internal/v1",
+      apiKey: "sk-own",
     });
   });
 

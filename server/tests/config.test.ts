@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadReviewConfig } from "../src/review/config/load.ts";
+import { loadReviewConfig, unknownConnectionWarnings } from "../src/review/config/load.ts";
 import { parseRepoFile } from "../src/review/config/repoFile.ts";
 import { NO_APPROVED_AUTHOR, resolveConfig } from "../src/review/config/resolve.ts";
 import {
@@ -175,6 +175,21 @@ describe("resolveConfig", () => {
       "llm.fallbackModels": "repoFile",
     });
     expect(() => resolveConfig({ repoFile: { llm: { connection: "Not A Name" } } as never })).toThrow();
+  });
+
+  it("runs a purpose model the repository file picks on the primary connection unless it names one", () => {
+    const global = { llm: { connection: "openai", verifyModel: "anthropic/claude-x", verifyConnection: "anthropic" } };
+
+    const fileModel = resolveConfig({ global, repoFile: { llm: { verifyModel: "openai/gpt-5" } } });
+    expect(fileModel.config.llm).toMatchObject({ verifyModel: "openai/gpt-5", verifyConnection: null });
+    expect(fileModel.sources["llm.verifyConnection"]).toBe("repoFile");
+
+    const both = resolveConfig({ global, repoFile: { llm: { verifyModel: "openai/gpt-5", verifyConnection: "openai-org" } } });
+    expect(both.config.llm.verifyConnection).toBe("openai-org");
+
+    // Dashboard layers may inherit the connection on its own, as their form offers.
+    const settings = resolveConfig({ global, repoSettings: { llm: { verifyModel: "anthropic/claude-y" } } });
+    expect(settings.config.llm.verifyConnection).toBe("anthropic");
   });
 
   describe("rules", () => {
@@ -783,6 +798,19 @@ describe("loadReviewConfig", () => {
 
     expect(loaded.config).toEqual(DEFAULT_CONFIG);
     expect(loaded.warnings[0]).toMatch(/no longer valid/);
+  });
+});
+
+describe("unknownConnectionWarnings", () => {
+  it("names the repository file when it is one of several places a missing connection is named", () => {
+    const { config, sources } = resolveConfig({
+      global: { llm: { connection: "work" } },
+      repoFile: { llm: { fallbackModels: [{ model: "openai/gpt-5", connection: "work" }] } },
+    });
+
+    expect(unknownConnectionWarnings(config, sources, ["openai"], ".sentryward.yaml")).toEqual([
+      'The LLM connection "work" named in .sentryward.yaml does not exist in this workspace: models that use it fail, and fallbacks on it are skipped',
+    ]);
   });
 });
 

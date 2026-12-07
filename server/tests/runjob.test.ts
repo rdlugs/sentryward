@@ -810,9 +810,10 @@ describe("runJob", () => {
 
     const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
     expect(stored.status).toBe("completed");
+    // Only the endpoint's own key: no other key may reach its host.
     expect(generateFor).toEqual([
       [
-        keys,
+        {},
         { baseUrl, apiKey: "router-key" },
         {},
         { override: { thinking: "auto", tools: "auto" }, ledger: expect.anything() },

@@ -379,11 +379,31 @@ export async function saveApiKey(req: Request, res: Response) {
     if (isRecordNotFound(error)) throw new HttpError(404, NOT_FOUND);
     throw error;
   }
-  // Capabilities are kept per provider and host, not per connection, so a
-  // connection's old and new hosts start over whichever connection uses them.
-  await clearCapabilities(workspaceId, provider, previous?.baseUrl);
-  if (previous?.baseUrl !== credential.baseUrl) await clearCapabilities(workspaceId, provider, credential.baseUrl);
+  // Capabilities are kept per provider and host, not per connection, so the
+  // host this connection reached, and the one it reaches now, start over, but
+  // only while no other connection reaches them: a sibling's results are
+  // still true, and adding a connection must not erase them.
+  const forget = async (baseUrl: string | null) => {
+    if (!(await hostInUse(workspaceId, provider, baseUrl, name))) {
+      await clearCapabilities(workspaceId, provider, baseUrl);
+    }
+  };
+  if (previous) await forget(previous.baseUrl);
+  if (!previous || previous.baseUrl !== credential.baseUrl) await forget(credential.baseUrl);
   res.json({ key: publicKey(provider, credential) });
+}
+
+// Whether a connection other than `except` reaches this host (this provider's
+// official API when there is no base URL), the way capabilities are keyed.
+async function hostInUse(workspaceId: string, provider: ProviderName, baseUrl: string | null, except: string) {
+  const sharing = await prisma.llmCredential.count({
+    where: {
+      workspaceId,
+      name: { not: except },
+      ...(baseUrl ? { baseUrl } : { provider, baseUrl: null }),
+    },
+  });
+  return sharing > 0;
 }
 
 export async function deleteApiKey(req: Request, res: Response) {
@@ -400,14 +420,22 @@ export async function deleteApiKey(req: Request, res: Response) {
   // stay while another connection still reaches the same one: its results are
   // still true.
   if (PROVIDERS.includes(credential.provider as ProviderName)) {
-    const sharing = await prisma.llmCredential.count({
-      where: credential.baseUrl
-        ? { workspaceId: req.workspaceId, baseUrl: credential.baseUrl }
-        : { workspaceId: req.workspaceId, provider: credential.provider, baseUrl: null },
-    });
-    if (sharing === 0) {
-      await clearCapabilities(req.workspaceId!, credential.provider as ProviderName, credential.baseUrl);
+    const provider = credential.provider as ProviderName;
+    if (!(await hostInUse(req.workspaceId!, provider, credential.baseUrl, name))) {
+      await clearCapabilities(req.workspaceId!, provider, credential.baseUrl);
     }
+  }
+  // A name left in the saved order would put a later connection given the
+  // same name back in the deleted one's place instead of at the end.
+  const { llmConnectionOrder } = await prisma.workspace.findUniqueOrThrow({
+    where: { id: req.workspaceId },
+    select: { llmConnectionOrder: true },
+  });
+  if (llmConnectionOrder.includes(name)) {
+    await prisma.workspace.update({
+      where: { id: req.workspaceId },
+      data: { llmConnectionOrder: llmConnectionOrder.filter((saved) => saved !== name) },
+    });
   }
   res.status(204).end();
 }

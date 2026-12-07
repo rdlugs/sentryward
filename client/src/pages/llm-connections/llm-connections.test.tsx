@@ -452,6 +452,17 @@ describe("LLM Connections page", () => {
     expect(within(row("Anthropic")).getByRole("link", { name: "Review policy" })).toHaveAttribute("href", "/privacy")
   })
 
+  it("still offers another connection of a provider whose only saved one is blocked", async () => {
+    // The block is about the saved row's host; a new one is checked when saved.
+    mockApi({ "GET /api/settings/api-keys": { keys: [{ ...storedAnthropic, blocked: true }, ...noKeys.keys.slice(1)] } })
+    renderWithProviders(<App />, { route: "/llm-connections" })
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add connection" }))
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("combobox", { name: "Provider" }))
+    expect(await screen.findByRole("option", { name: /^Anthropic/ })).not.toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByRole("option", { name: /^Anthropic/ })).toHaveTextContent("Adds another connection")
+  })
+
   it("removes a stored key after confirming", async () => {
     const fetchSpy = mockApi({
       "GET /api/settings/api-keys": { keys: [storedAnthropic, ...noKeys.keys.slice(1)] },

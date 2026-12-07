@@ -19,6 +19,9 @@ export interface LlmCredentials {
   connections: StoredLlmConnections;
   // Why a provider has no key in `keys` although the workspace saved one.
   keyErrors?: Partial<Record<ProviderName, string>>;
+  // Each provider's key for the legacy endpoint fields: the server's, or the
+  // connection named after the provider, never a sibling's (llmCredentialsFor).
+  legacyKeys?: ApiKeys;
 }
 
 // Names come from config files, so a name such as "constructor" must not
@@ -34,6 +37,9 @@ export interface LlmRoute {
   // The connection's name; "" for settings saved with the legacy endpoint
   // fields, which send every model to one endpoint.
   key: string;
+  // Empty on an endpoint route: languageModel() falls back to these when the
+  // endpoint has no key, and another connection's or the server's key must
+  // never leave for a host it was not saved for.
   keys: ApiKeys;
   endpoint: Endpoint | undefined;
   // Always empty: a route is one endpoint or official APIs, never another
@@ -153,7 +159,7 @@ function buildRoute(config: Config, key: string, credentials: LlmCredentials): L
     if (!selected) return `The selected ${key} LLM connection no longer exists: configure it in settings`;
     if (selected.error) return selected.error;
     if (selected.baseUrl) {
-      return { key, keys, endpoint: { baseUrl: selected.baseUrl, apiKey: selected.apiKey }, baseUrls: {} };
+      return { key, keys: {}, endpoint: { baseUrl: selected.baseUrl, apiKey: selected.apiKey }, baseUrls: {} };
     }
     // Official API: this connection's key for its provider, so two
     // connections of one provider bill to their own keys.
@@ -163,12 +169,21 @@ function buildRoute(config: Config, key: string, credentials: LlmCredentials): L
   const { baseUrl, endpointKey } = config.llm;
   if (baseUrl) {
     // Compatibility for settings saved before connections were referenced live.
+    // The key is the one those settings always meant (the server's or the
+    // connection named after the provider), so deleting that connection fails
+    // the review rather than billing a sibling's key.
+    const legacyKeys = credentials.legacyKeys ?? keys;
     const keyError = endpointKey ? keyErrors?.[endpointKey] : undefined;
     if (keyError) return keyError;
-    if (endpointKey && !keys[endpointKey]) {
+    if (endpointKey && !legacyKeys[endpointKey]) {
       return `No API key for ${endpointKey}: store one in settings or configure it on the server`;
     }
-    return { key, keys, endpoint: { baseUrl, apiKey: endpointKey ? keys[endpointKey] : undefined }, baseUrls: {} };
+    return {
+      key,
+      keys: {},
+      endpoint: { baseUrl, apiKey: endpointKey ? legacyKeys[endpointKey] : undefined },
+      baseUrls: {},
+    };
   }
   return "No LLM connection selected: choose one in Configuration > LLM Config";
 }

@@ -21,6 +21,8 @@ const LLM_CONNECTION = [
   /^The stored [\w-]+ API key can't be decrypted/,
   /^The selected [\w-]+ LLM connection no longer exists/,
   /^The [\w-]+ LLM connection uses its official API and cannot run model /,
+  // A call sent to a connection the job built no route for (worker/llmStack.ts).
+  /^No LLM connection (?:"[\w-]+" )?is set up for model /,
 ];
 const LLM_CONFIG = /^No LLM connection selected/;
 const FORGE_TOKEN = /^The stored \w+ token can't be decrypted/;

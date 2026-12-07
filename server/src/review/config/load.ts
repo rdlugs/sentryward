@@ -163,20 +163,25 @@ export function unknownConnectionWarnings(
   known: string[],
   repoFile: string | null,
 ): string[] {
-  const named = new Map<string, string>();
+  // Every layer that names each connection: one warning per name, which says
+  // the repository file is among them so the user knows which file to edit.
+  const named = new Map<string, Set<string>>();
+  const note = (name: string, source: string | undefined) => {
+    const seen = named.get(name) ?? new Set<string>();
+    seen.add(source ?? "default");
+    named.set(name, seen);
+  };
   for (const path of CONNECTION_PATHS) {
     const name = config.llm[path];
-    if (name && !named.has(name)) named.set(name, sources[`llm.${path}`] ?? "default");
+    if (name) note(name, sources[`llm.${path}`]);
   }
   for (const entry of config.llm.fallbackModels) {
-    if (typeof entry !== "string" && !named.has(entry.connection)) {
-      named.set(entry.connection, sources["llm.fallbackModels"] ?? "default");
-    }
+    if (typeof entry !== "string") note(entry.connection, sources["llm.fallbackModels"]);
   }
   return [...named]
     .filter(([name]) => !known.includes(name))
-    .map(([name, source]) => {
-      const where = source === "repoFile" ? ` named in ${repoFile ?? ".sentryward.yaml"}` : "";
+    .map(([name, from]) => {
+      const where = from.has("repoFile") ? ` named in ${repoFile ?? ".sentryward.yaml"}` : "";
       return `The LLM connection "${name}"${where} does not exist in this workspace: models that use it fail, and fallbacks on it are skipped`;
     });
 }

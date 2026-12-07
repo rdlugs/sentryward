@@ -6,6 +6,7 @@ import { PolicyViolation } from "../src/services/privacyPolicy.ts";
 import { errorKind } from "../src/services/reviewErrors.ts";
 import { modelChain } from "../src/review/llm/providers.ts";
 import { resolveRoutes, type LlmCredentials } from "../src/worker/llmRoutes.ts";
+import { routedGenerate } from "../src/worker/llmStack.ts";
 import { ACCESS_LOST_REASON, DISABLED_REASON, NO_REPOSITORY_REASON } from "../src/worker/queue.ts";
 import { skipReason } from "../src/worker/runJob.ts";
 
@@ -56,6 +57,22 @@ describe("errorKind", () => {
     expect(
       errorKind("failed", "The stored openai API key can't be decrypted; re-enter it in Settings > API keys"),
     ).toBe("llm_connection");
+  });
+
+  it("points at LLM connections for a call routed to a connection the job has no route for", async () => {
+    const generate = routedGenerate(new Map(), "openai");
+    const unrouted = await generate({ model: "openai/gpt-5", connection: "gone", system: "", prompt: "" } as never).then(
+      () => "",
+      (err: Error) => err.message,
+    );
+    const unroutedPrimary = await routedGenerate(new Map(), "")({ model: "openai/gpt-5", system: "", prompt: "" } as never).then(
+      () => "",
+      (err: Error) => err.message,
+    );
+
+    expect(unrouted).toMatch(/^No LLM connection "gone" is set up/);
+    expect(errorKind("failed", unrouted)).toBe("llm_connection");
+    expect(errorKind("failed", unroutedPrimary)).toBe("llm_connection");
   });
 
   it("points at the review settings when no connection is selected", () => {

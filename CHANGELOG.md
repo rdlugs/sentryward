@@ -29,12 +29,22 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 - Named LLM connections: a workspace can store several connections of one
   provider (two OpenAI-compatible hosts, say), told apart by a lowercase name
   that is unique per workspace and fixed once created. Existing connections
-  are named after their provider, so saved settings keep working.
+  are named after their provider, so saved settings keep working. A
+  connection with its own host only ever sends its own key there (a keyless
+  host gets none, not another connection's or the server's), and the legacy
+  endpoint settings use only the provider-named connection's key or the
+  server's. Adding or removing a connection keeps the capabilities found for
+  a host another connection still reaches, a removed connection leaves the
+  saved order, and Add connection offers a provider whose saved connection's
+  host is refused (the new host is checked on save).
 - `.sentryward.yaml` and repository settings can name a saved connection per
   model: `llm.connection`, `walkthrough_connection`, `verify_connection`,
   `specialist_connection`, and `{ model, connection }` entries in
   `fallback_models`. The configuration preview warns about a name the
-  workspace does not have.
+  workspace does not have, saying when the repository file names it. A
+  repository file or trigger that sets a purpose model without its connection
+  runs it on the primary connection rather than on one a dashboard layer
+  chose for another model.
 
 ### Changed
 

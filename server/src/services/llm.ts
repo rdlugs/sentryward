@@ -76,11 +76,17 @@ function decryptStoredKey(name: string, encryptedKey: string): { apiKey?: string
 // connections of a provider, the one named after it (the connection saved
 // before names existed) or else the oldest supplies it. `keyErrors` holds why
 // a provider has no such key when the connection named after it can't be read.
-export async function llmCredentialsFor(
-  workspaceId: string,
-): Promise<{ keys: ApiKeys; connections: StoredLlmConnections; keyErrors: Partial<Record<ProviderName, string>> }> {
+// `legacyKeys` is what the legacy endpoint fields meant by a provider's key:
+// the server's or the connection named after it, never another sibling's.
+export async function llmCredentialsFor(workspaceId: string): Promise<{
+  keys: ApiKeys;
+  connections: StoredLlmConnections;
+  keyErrors: Partial<Record<ProviderName, string>>;
+  legacyKeys: ApiKeys;
+}> {
   const stored = await prisma.llmCredential.findMany({ where: { workspaceId }, orderBy: { createdAt: "asc" } });
   const keys: ApiKeys = { ...ENV_KEYS };
+  const legacyKeys: ApiKeys = { ...ENV_KEYS };
   const connections: StoredLlmConnections = {};
   const keyFrom: Partial<Record<ProviderName, string>> = {};
   for (const credential of stored) {
@@ -99,6 +105,7 @@ export async function llmCredentialsFor(
       keys[provider] = apiKey;
       keyFrom[provider] = credential.name;
     }
+    if (apiKey && credential.name === provider) legacyKeys[provider] = apiKey;
   }
   // The connection named after its provider is the one that key always came
   // from, so when it can't be read the calls relying on it fail rather than
@@ -108,8 +115,9 @@ export async function llmCredentialsFor(
     const error = Object.hasOwn(connections, provider) ? connections[provider]!.error : undefined;
     if (error) {
       delete keys[provider];
+      delete legacyKeys[provider];
       keyErrors[provider] = error;
     }
   }
-  return { keys, connections, keyErrors };
+  return { keys, connections, keyErrors, legacyKeys };
 }

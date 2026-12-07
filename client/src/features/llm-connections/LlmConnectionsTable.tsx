@@ -69,8 +69,12 @@ export function LlmConnectionsTable() {
   // since one can have several connections (two OpenAI-compatible hosts, say).
   const connected = data.keys.filter((key) => key.stored)
   const available = data.keys.filter((key) => !key.stored)
+  // A provider with only saved connections is offered through one of them,
+  // whose `blocked` says whether that row's host is refused, not whether a new
+  // host would be: the server checks the new host when it is saved and answers
+  // with a field error.
   const providerChoices = [...new Map(data.keys.map((key) => [key.provider, key] as const)).values()].map(
-    (key) => available.find((card) => card.provider === key.provider) ?? key,
+    (key) => available.find((card) => card.provider === key.provider) ?? { ...key, blocked: false },
   )
   const taken = connected.map((key) => key.name)
   // Not listed, yet reviews do use them, so say so.

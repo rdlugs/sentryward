@@ -206,6 +206,7 @@ describe("/api/settings/api-keys", () => {
       keys: {},
       connections: { ollama: { provider: "ollama", baseUrl: "http://host.docker.internal:11434/v1" } },
       keyErrors: {},
+      legacyKeys: {},
     });
   });
 
@@ -353,6 +354,49 @@ describe("named LLM connections", () => {
     expect(await prisma.llmCapability.count({ where: { workspaceId } })).toBe(1);
     expect((await remove("openai")).status).toBe(204);
     expect(await prisma.llmCapability.count({ where: { workspaceId } })).toBe(0);
+  });
+
+  it("keeps a sibling's capabilities when a connection of the same provider is added", async () => {
+    okFetch();
+    await save("openai", { apiKey: "sk-openai-1111" });
+    await prisma.llmCapability.create({
+      data: { workspaceId, provider: "openai", endpoint: "", model: "openai/gpt-x", source: "probe", tools: true },
+    });
+
+    // Another host, then another official connection: neither may erase what
+    // was found through the openai connection's official API.
+    expect((await save("openai-proxy", { provider: "openai", apiKey: "sk-proxy-1111", baseUrl: "http://proxy.test/v1" })).status).toBe(200);
+    expect((await save("openai-2", { provider: "openai", apiKey: "sk-openai-2222" })).status).toBe(200);
+    expect(await prisma.llmCapability.count({ where: { workspaceId } })).toBe(1);
+
+    // Re-keying the only connection on a host still starts that host over.
+    await prisma.llmCapability.create({
+      data: { workspaceId, provider: "openai", endpoint: "http://proxy.test/v1", model: "openai/gpt-y", source: "probe", tools: true },
+    });
+    expect((await save("openai-proxy", { apiKey: "sk-proxy-2222", baseUrl: "http://proxy.test/v1" })).status).toBe(200);
+    expect(await prisma.llmCapability.findMany({ where: { workspaceId }, select: { model: true } })).toEqual([
+      { model: "openai/gpt-x" },
+    ]);
+  });
+
+  it("takes a removed connection out of the saved order", async () => {
+    okFetch();
+    await save("work", { provider: "openai", apiKey: "sk-work-1111" });
+    await save("openai", { apiKey: "sk-openai-1111" });
+    await prisma.workspace.update({ where: { id: workspaceId }, data: { llmConnectionOrder: ["work", "openai"] } });
+
+    expect((await request(app).delete("/api/settings/api-keys/work").set("Cookie", cookie)).status).toBe(204);
+    expect((await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId } })).llmConnectionOrder).toEqual(["openai"]);
+  });
+
+  it("gives the legacy endpoint only the provider-named connection's key, not a sibling's", async () => {
+    await prisma.llmCredential.create({
+      data: { workspaceId, name: "openai-backup", provider: "openai", encryptedKey: encrypt("sk-backup-1111") },
+    });
+
+    const credentials = await llmCredentialsFor(workspaceId);
+    expect(credentials.keys.openai).toBe("sk-backup-1111");
+    expect(credentials.legacyKeys.openai).toBeUndefined();
   });
 
   it("does not let a sibling's key stand in for an unreadable provider-named connection", async () => {
