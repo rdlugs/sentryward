@@ -66,6 +66,7 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Fixed
 
+- Audit log list and export `to=YYYY-MM-DD` filters now include the entire specified day instead of cutting off at midnight UTC (#331).
 - `GET /api/connections/:id`, `GET /api/connections/:id/status` and
   `DELETE /api/connections/:id` now answer 400 for an id that is not a UUID
   instead of 500 (#329).
