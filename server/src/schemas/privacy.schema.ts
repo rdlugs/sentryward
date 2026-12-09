@@ -33,13 +33,37 @@ export const instanceSettingsSchema = privacyLayerSchema.extend({
   allowDirectMemberAdd: z.boolean().optional(),
 });
 
+const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+// A bare YYYY-MM-DD `to` filter includes the whole day (`< next day 00:00Z`),
+// while a full timestamp keeps inclusive `<=` semantics.
+const auditToDateSchema = z.union([z.string(), z.date()]).transform((raw, ctx) => {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (DATE_ONLY_PATTERN.test(trimmed)) {
+      const start = new Date(`${trimmed}T00:00:00.000Z`);
+      if (Number.isNaN(start.getTime())) {
+        ctx.addIssue({ code: "custom", message: "Invalid date" });
+        return z.NEVER;
+      }
+      return { date: new Date(start.getTime() + 86_400_000), exclusive: true };
+    }
+  }
+  const parsed = raw instanceof Date ? raw : new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    ctx.addIssue({ code: "custom", message: "Invalid date" });
+    return z.NEVER;
+  }
+  return { date: parsed, exclusive: false };
+});
+
 const filters = {
   provider: z.enum(PROVIDERS).optional(),
   purpose: z.enum(["review", "walkthrough", "verify", "probe", "reply", "rule_suggest", "test"]).optional(),
   outcome: z.enum(["ok", "failed"]).optional(),
   q: z.string().trim().max(200).optional(),
   from: z.coerce.date().optional(),
-  to: z.coerce.date().optional(),
+  to: auditToDateSchema.optional(),
 };
 
 export const auditLogQuerySchema = z.object({

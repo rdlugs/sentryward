@@ -276,4 +276,24 @@ describe("audit log", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveProperty("host", "api.anthropic.com");
   });
+
+  it("includes the whole day when filtering with a bare YYYY-MM-DD `to` date", async () => {
+    await logEntry(teamId, { model: "day-midday", createdAt: new Date("2026-01-10T14:30:00Z") });
+    await logEntry(teamId, { model: "day-late", createdAt: new Date("2026-01-10T23:59:59Z") });
+    await logEntry(teamId, { model: "next-day", createdAt: new Date("2026-01-11T00:00:00Z") });
+
+    const byDate = await request(app).get("/api/admin/audit-log?to=2026-01-10").set("Cookie", admin.cookie);
+    expect(byDate.status).toBe(200);
+    expect(byDate.body.entries.map((e: { model: string }) => e.model)).toEqual(["day-late", "day-midday"]);
+
+    const exported = await request(app).get("/api/admin/audit-log/export?format=json&to=2026-01-10").set("Cookie", admin.cookie);
+    expect(exported.status).toBe(200);
+    expect(JSON.parse(exported.text).map((e: { model: string }) => e.model)).toEqual(["day-late", "day-midday"]);
+
+    const byTimestamp = await request(app)
+      .get("/api/admin/audit-log?to=2026-01-10T14:30:00Z")
+      .set("Cookie", admin.cookie);
+    expect(byTimestamp.status).toBe(200);
+    expect(byTimestamp.body.entries.map((e: { model: string }) => e.model)).toEqual(["day-midday"]);
+  });
 });
