@@ -3,6 +3,15 @@ import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { UnsavedChangesDialog } from "@/components/UnsavedChangesDialog"
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes"
@@ -37,6 +46,7 @@ export function GlobalConfigForm(props: {
   // The revision the form was filled from, not the latest fetched: a refetch
   // alone must not let a form built on older settings overwrite newer ones.
   const [revision, setRevision] = useState(global.revision)
+  const [resetOpen, setResetOpen] = useState(false)
   // Fields left unset show what the selected profile and the defaults give.
   const inherited = schema.data && baseConfig(schema.data, form.profile === INHERIT ? undefined : form.profile)
   const finish = (settings: ConfigOverride) => (schema.data ? withoutDefaults(settings, schema.data) : settings)
@@ -77,14 +87,43 @@ export function GlobalConfigForm(props: {
       setForm(toForm(saved.settings))
       setRevision(saved.revision)
       toast.success(message)
+      return true
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not save the global config")
+      return false
+    }
+  }
+
+  async function confirmReset() {
+    if (await submit(resetSettings, "Global config reset")) {
+      setResetOpen(false)
     }
   }
 
   return (
     <>
       <UnsavedChangesDialog open={leaving.blocked} onKeep={leaving.keep} onDiscard={leaving.discard} />
+      <Dialog open={resetOpen} onOpenChange={setResetOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reset global config to defaults?</DialogTitle>
+            <DialogDescription>
+              This resets every global review setting to its default value while keeping your selected LLM connection. This is saved immediately.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button variant="destructive" disabled={save.isPending} onClick={confirmReset}>
+              {save.isPending && <Loader2 className="animate-spin" />}
+              Reset
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <ConfigFields
         mode="global"
         form={form}
@@ -123,7 +162,7 @@ export function GlobalConfigForm(props: {
                 <span tabIndex={resetDisabled ? 0 : undefined}>
                   <Button
                     variant="outline"
-                    onClick={() => submit(resetSettings, "Global config reset")}
+                    onClick={() => setResetOpen(true)}
                     disabled={resetDisabled}
                     aria-describedby="reset-defaults-hint"
                   >

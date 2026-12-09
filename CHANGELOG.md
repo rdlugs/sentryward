@@ -66,6 +66,8 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Fixed
 
+- Reset to defaults on the Configuration page now asks for confirmation before saving (#341).
+
 - `GET /api/connections/:id`, `GET /api/connections/:id/status` and
   `DELETE /api/connections/:id` now answer 400 for an id that is not a UUID
   instead of 500 (#329).
