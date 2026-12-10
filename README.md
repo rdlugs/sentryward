@@ -63,6 +63,7 @@ statuses. The dashboard tracks reviews and findings across runs.
   [thinking and agentic context](#thinking-and-agentic-context) ·
   [deep review](#deep-review) ·
   [coding-agent instruction files](#coding-agent-instruction-files) ·
+  [linked repositories](#linked-repositories) ·
   [Ollama](#ollama) ·
   [`.sentryward.yaml`](#sentrywardyaml-reference) ·
   [review rules](#review-rules) ·
@@ -591,7 +592,7 @@ details in `.env`:
 | Permission | Access | Used for | Without it |
 | --- | --- | --- | --- |
 | Pull requests | read and write | Reading changes, posting reviews, labels, description updates, [approvals](#automatic-approval) | Reviews cannot run or publish |
-| Contents | read | Diffs, files and `.sentryward.yaml` | Reviews cannot run |
+| Contents | read | Diffs, files and `.sentryward.yaml`, and the files of [linked repositories](#linked-repositories) | Reviews cannot run |
 | Commit statuses | read and write | The `sentryward/review` status | No commit status |
 | Issues | read | Linked and related issues in the walkthrough | Those parts are skipped with a warning |
 | Checks | read | [Static analysis findings](#static-analysis-findings) | They are skipped with a warning |
@@ -1657,6 +1658,7 @@ context as a static one, and may call these tools:
 | `read_file` | Reads at most 400 lines a call, at the change's head revision |
 | `search_code` | Searches code; shared by the whole review, since GitHub rate-limits code search |
 | `list_dir` | Lists at most 50 entries, directories marked with `/` and symlinks with `@`, to find a changed file's tests or siblings |
+| `read_linked_file`, `search_linked_repo`, `list_linked_dir` | The same, in a [linked repository](#linked-repositories); offered only when the review has some |
 | `report_findings` | Reports the pass's findings |
 
 - `review.agent` caps the loop: `max_steps` (8), `max_tool_tokens` (30,000 per
@@ -1664,8 +1666,9 @@ context as a static one, and may call these tools:
 - What a pass read is shown to the verifier, and usage records each pass's
   steps and tool calls.
 - Tool results are content from the change under review, so the tools are
-  read-only, scoped to the repository at the head revision, and their output is
-  marked as untrusted data in the prompt.
+  read-only, scoped to the repository at the head revision (or a linked
+  repository at the commit its link resolved to), and their output is marked as
+  untrusted data in the prompt.
 - A model or endpoint without tool support falls back to static context with a
   warning.
 
@@ -1860,6 +1863,59 @@ review:
   then the files found, cached per commit) and up to `max_chars / 4` more
   prompt tokens per pass. The review page's sidebar lists the files it used.
 
+### Linked repositories
+
+`review.linked_repositories` lets a review read up to three other repositories
+of the same workspace as **read-only context**, to catch bugs on the boundary
+between them: a frontend reading a field the backend renamed, an error code
+sent in another shape, a shared helper the change calls. Pick them under
+**Linked repositories** on the Files tab of a repository's Review settings
+(saved with its own **Save links** button), or in `.sentryward.yaml`:
+
+```yaml
+review:
+  linked_repositories:
+    - repo: acme/backend-api
+      ref: main            # optional, defaults to the repository's default branch
+```
+
+- **Directional:** linking `frontend -> backend-api` gives the frontend's
+  reviews access to the backend; add the reverse link if both sides need it.
+  The Repositories page lists each repository's links in its **Linked**
+  column.
+- **Per repository:** links are stored on the repository, not in its settings,
+  so they apply while it follows the global config. There are no global or
+  folder links: settings saves (`PUT /api/config/global`,
+  `PATCH /api/repos/:id`, folder settings) refuse the key, and links are set
+  with `PUT /api/repos/:id/links`. Removing a repository drops it from other
+  repositories' links.
+- **Workspace scoped:** a link only resolves to a repository already added to
+  the workspace (enabled or not), read with that repository's own connection.
+  A link to anything else, to the repository itself, or to one whose access was
+  lost is skipped with a warning. The repository file, read from the base
+  revision like the rest of it, may add, drop or re-ref links: its list
+  replaces the dashboard's, as lists do, and the Files tab says when it does.
+- **Pinned:** each link's ref is resolved to a commit when the review starts,
+  and every read uses that commit (cached like other reads).
+- **How it is read:** with [gathered context](#review-configuration) on
+  (`review.file_context`), the string literals (error codes, routes) and
+  undeclared names the change adds are searched in each linked repository, at
+  most 6 searches a review, and the lines found are shown to the passes. With
+  agentic context the passes can also read, search and list the linked
+  repositories through their own tools. With neither, the links are not read
+  and the review says so. GitHub's code search only covers the default branch,
+  so search in a link with another `ref` does too.
+- **Where findings land:** always on the change under review. Nothing is ever
+  posted to a linked repository. A finding that rests on linked code carries
+  that code (repository, path and a verbatim quote) and is marked
+  `[cross-repo]`; it is dropped unless the quote appears in what the review
+  actually read (`counterpart_unproven` in the review's dropped counts).
+- **Summary:** an **Additional context used** line names the linked
+  repositories a review read, and the review page's sidebar lists them with the
+  commit and files. No line means none was consulted.
+- **Out of scope:** third-party packages and registries, contracts outside
+  code (API docs), links across workspaces, and thread replies.
+
 ### Ollama
 
 Add Ollama under LLM Connections and enter its OpenAI-compatible base URL. For
@@ -1933,6 +1989,7 @@ review:
   agent_files:              # CLAUDE.md, AGENTS.md, Cursor and Copilot rules as guidance (see Coding-agent instruction files)
     enabled: false          # read from the base revision; never rules, never blocking
     max_chars: 8000         # what each pass is shown, nearest folder first (1000-32000)
+  linked_repositories: []   # up to 3 repositories of the workspace read as evidence, e.g. [{ repo: acme/backend-api, ref: main }]
 output:
   walkthrough: true         # the PR summary
   post_inline: true
@@ -2500,6 +2557,7 @@ rate limited (20 requests per 15 minutes per IP).
 | POST   | `/api/repos/:id/directories` | `{ path }`; adds a [folder](#folder-settings) with no settings of its own (400 if it overlaps a saved one) |
 | PUT    | `/api/repos/:id/directories` | `{ path, settings }`; replaces one saved folder's settings (404 if it is not saved). Only this folder's rules and connection are checked |
 | DELETE | `/api/repos/:id/directories?path=` | Removes one saved folder (404 if it is not saved) |
+| PUT    | `/api/repos/:id/links` | `{ links: [{ repo, ref? }] }`; replaces the repository's [linked repositories](#linked-repositories) (admins). Each must be another repository of the workspace (400 otherwise), at most 3 |
 | GET    | `/api/repos/:id/config?directory=` | The effective review config for the default branch, where each value came from, and any repository-file warnings; with `directory`, for a change inside only that folder (404 if it is not saved), plus `inherited`: what the folder inherits (global config and repository settings, without the repository file) |
 
 </details>
@@ -2841,7 +2899,14 @@ traps:                             # code that looks wrong but is not
     lines: [6, 6]
     note: /search is registered before /:id
 config: {}                         # optional camelCase config override, e.g. { review: { categories: [style] } }
+linked:                            # optional linked repositories, each a tree at linked/<name>/
+  - name: acme/backend-api
+    ref: main
 ```
+
+A case with `linked` reviews as if those repositories were
+[linked](#linked-repositories): `linked/<name>/` stands in for each one at its
+ref (see `ts-cross-repo-error-field`).
 
 `npm test` checks that every case loads and that each expected and trap range
 starts on an added line (a finding on an unchanged line is moved to the nearest

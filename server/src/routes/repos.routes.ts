@@ -13,6 +13,7 @@ import {
   reorderRepos,
   updateDirectory,
   updateRepo,
+  updateRepoLinks,
 } from "../controllers/repos.controller.ts";
 import { requireAuth } from "../middleware/requireAuth.ts";
 import { requireWorkspace, requireWorkspaceRole } from "../middleware/requireWorkspace.ts";
@@ -35,5 +36,6 @@ reposRouter.delete("/:id", requireWorkspaceRole("admin"), deleteRepo);
 reposRouter.post("/:id/directories", requireWorkspaceRole("admin"), addDirectory);
 reposRouter.put("/:id/directories", requireWorkspaceRole("admin"), updateDirectory);
 reposRouter.delete("/:id/directories", requireWorkspaceRole("admin"), removeDirectory);
+reposRouter.put("/:id/links", requireWorkspaceRole("admin"), updateRepoLinks);
 reposRouter.get("/:id/config", getRepoConfig);
 reposRouter.get("/:id/changes", listRepoChanges);

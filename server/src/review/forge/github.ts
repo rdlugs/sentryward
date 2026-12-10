@@ -467,6 +467,20 @@ export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
     }));
   }
 
+  // The sha media type answers with the bare sha instead of the whole commit.
+  async resolveRef(project: string, ref: string): Promise<string | null> {
+    try {
+      const res = await this.http.request(`${repoApiPath(project)}/commits/${encodeURIComponent(ref)}`, {
+        headers: { Accept: "application/vnd.github.sha" },
+      });
+      return (await res.text()).trim() || null;
+    } catch (err) {
+      // GitHub answers an unknown ref with 422, an unknown repository with 404.
+      if (isNotFound(err) || (err instanceof ForgeError && err.status === 422)) return null;
+      throw err;
+    }
+  }
+
   async getFileAtRef(project: string, path: string, ref: string): Promise<string | null> {
     const encodedPath = encodePath(path);
     try {

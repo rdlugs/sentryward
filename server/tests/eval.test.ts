@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Finding, LlmUsage } from "../src/review/core/models.ts";
 import { DEFAULT_CONFIG } from "../src/review/config/schema.ts";
 import { loadCorpus, type EvalCase, type Expected, type Trap } from "../evals/corpus.ts";
+import { caseLinked } from "../evals/context.ts";
 import { caseConfig, evaluate, evaluateCase, lensTable, type CaseReport } from "../evals/evaluate.ts";
 import { DEFAULT_MATCH_OPTIONS, scoreCase, summarize } from "../evals/match.ts";
 import { costOf, parsePrice } from "../evals/pricing.ts";
@@ -232,6 +233,14 @@ describe("corpus", () => {
 
   it("rejects an unknown case id", () => {
     expect(() => loadCorpus(["no-such-case"])).toThrow(/Unknown case/);
+  });
+
+  it("reads a case's linked repositories from its linked/ trees", async () => {
+    const [crossRepo] = loadCorpus(["ts-cross-repo-error-field"]) as [EvalCase];
+    const [link] = caseLinked(crossRepo.dir, crossRepo.linked);
+    expect(link).toMatchObject({ name: "acme/backend-api", ref: "main" });
+    expect(await link!.source.searchCode("INTEGRATION_NOT_APPROVED")).toEqual(["src/routes/integrations.ts"]);
+    expect(await link!.source.readFile("../../../after/src/integrations/connect.ts")).toBeNull();
   });
 });
 

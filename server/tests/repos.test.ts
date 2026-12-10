@@ -1634,3 +1634,84 @@ describe("folder settings", () => {
     expect(repoOnly.body.inherited).toBeUndefined();
   });
 });
+
+describe("PUT /api/repos/:id/links", () => {
+  const addRepo = (fullPath: string, connection = connectionId) =>
+    prisma.repository.create({
+      data: { connectionId: connection, provider: "gitlab", host: "gitlab.com", fullPath, externalId: fullPath, defaultBranch: "main" },
+    });
+  const putLinks = (id: string, links: unknown) => request(app).put(`/api/repos/${id}/links`).set("Cookie", cookie).send({ links });
+
+  it("saves links while the repository follows the global config, as the workspace spells them", async () => {
+    const web = await addRepo("team/web");
+    await addRepo("Team/API");
+
+    const res = await putLinks(web.id, [{ repo: "team/api", ref: "release" }]);
+
+    expect(res.status).toBe(200);
+    expect(res.body.repo).toMatchObject({ followGlobal: true, linkedRepositories: [{ repo: "Team/API", ref: "release" }] });
+    const listed = await request(app).get("/api/repos").set("Cookie", cookie);
+    expect(listed.body.repos.find((r: { id: string }) => r.id === web.id).linkedRepositories).toEqual([{ repo: "Team/API", ref: "release" }]);
+    expect((await putLinks(web.id, [])).body.repo.linkedRepositories).toEqual([]);
+  });
+
+  it("refuses unknown repositories, the repository itself, duplicates and more than three", async () => {
+    const web = await addRepo("team/web");
+    for (const path of ["team/a", "team/b", "team/c", "team/d"]) await addRepo(path);
+
+    expect((await putLinks(web.id, [{ repo: "team/elsewhere" }])).body.errors).toEqual({
+      links: ["team/elsewhere is not a repository of this workspace"],
+    });
+    expect((await putLinks(web.id, [{ repo: "team/web" }])).body.errors).toEqual({ links: ["A repository cannot link to itself"] });
+    expect((await putLinks(web.id, [{ repo: "team/a" }, { repo: "TEAM/A" }])).status).toBe(400);
+    expect((await putLinks(web.id, ["a", "b", "c", "d"].map((x) => ({ repo: `team/${x}` })))).status).toBe(400);
+    expect((await prisma.repository.findUniqueOrThrow({ where: { id: web.id } })).linkedRepositories).toEqual([]);
+  });
+
+  it("refuses links in settings saves", async () => {
+    const web = await addRepo("team/web");
+    const links = { review: { linkedRepositories: [{ repo: "team/api" }] } };
+    const patch = await request(app)
+      .patch(`/api/repos/${web.id}`)
+      .set("Cookie", cookie)
+      .send({ settings: links, settingsRevision: await repoRevision(web.id) });
+    expect(patch.status).toBe(400);
+    const global = await request(app)
+      .put("/api/config/global")
+      .set("Cookie", cookie)
+      .send({ settings: links, revision: await globalRevision() });
+    expect(global.status).toBe(400);
+  });
+
+  it("drops a removed repository from other repositories' links", async () => {
+    const web = await addRepo("team/web");
+    const api = await addRepo("team/api");
+    await addRepo("team/shared");
+    await putLinks(web.id, [{ repo: "team/api" }, { repo: "team/shared" }]);
+    vi.stubGlobal("fetch", fetchStub([{ method: "DELETE", url: /.*/, status: 204, body: "" }]).fetch);
+
+    expect((await request(app).delete(`/api/repos/${api.id}`).set("Cookie", cookie)).status).toBe(204);
+
+    expect((await prisma.repository.findUniqueOrThrow({ where: { id: web.id } })).linkedRepositories).toEqual([{ repo: "team/shared" }]);
+  });
+
+  it("refuses workspace members who are not admins", async () => {
+    const owner = await createUser("owner@example.com");
+    const team = await createTeam(owner.user.id, "Acme");
+    const me = await prisma.user.findUniqueOrThrow({ where: { email: "dev@example.com" } });
+    await addMember(team.id, me.id, "member");
+    const teamConnection = await prisma.forgeConnection.create({
+      data: { workspaceId: team.id, provider: "gitlab", host: "gitlab.com", kind: "token", accountLogin: "acme" },
+    });
+    const web = await addRepo("acme/web", teamConnection.id);
+    await addRepo("acme/api", teamConnection.id);
+
+    const res = await request(app)
+      .put(`/api/repos/${web.id}/links`)
+      .set("Cookie", cookie)
+      .set(...inWorkspace(team.id))
+      .send({ links: [{ repo: "acme/api" }] });
+
+    expect(res.status).toBe(403);
+  });
+});

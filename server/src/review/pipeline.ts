@@ -24,6 +24,7 @@ import { gatherContext, type ContextSource, type ReachedCaller } from "./context
 import { diffAreas, floorBlastRadius, MAX_RISKY_AREAS, riskyAreas, withReach } from "./context/risk.ts";
 import { classifyFiles } from "./context/ignore.ts";
 import { agentFilesChars, type AgentFile } from "./context/agentFiles.ts";
+import { LinkedEvidence, type LinkedSource } from "./context/linked.ts";
 import { MAX_MANIFEST_CHARS, MAX_REJECTED_CHARS, reviewLensPrompt, reviewSystemPrompt, type ManifestEntry } from "./llm/prompt.ts";
 import { reservedBudget, searchBudget } from "./agent/tools.ts";
 import { ToolsUnsupportedError, toolsUnsupportedWarning, type GenerateAgentic } from "./llm/agentic.ts";
@@ -44,6 +45,7 @@ import { mergeAcrossLenses } from "./validate/lensDedupe.ts";
 import { generateWalkthrough, type WalkthroughIssues } from "./llm/walkthrough.ts";
 import { capFindings, capPerReviewer, compareFindings, noopKey, validateFindings, validateToolFindings, type DropReason, type TaggedFinding } from "./validate/validator.ts";
 import { verifies, verifyFindings } from "./validate/verify.ts";
+import { checkCounterparts } from "./validate/counterpart.ts";
 import { checkClaims } from "./validate/claims.ts";
 import { checkPatternRules } from "./rules.ts";
 import { requirementGapFindings } from "./core/requirementGaps.ts";
@@ -64,6 +66,10 @@ export interface ReviewDeps {
   generateAgentic?: GenerateAgentic;
   // Told each time the review moves on, for the dashboard; never awaited.
   onProgress?: (progress: PipelineProgress) => void;
+  // Other repositories the passes may read as evidence
+  // (review.linkedRepositories), resolved and pinned by the caller
+  // (services/linkedRepos.ts). Never reviewed: findings stay on the change.
+  linked?: LinkedSource[];
 }
 
 export interface RunReviewInput {
@@ -190,6 +196,10 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   const { increment } = input;
   const scoped = increment ? reviewable.filter((file) => increment.paths.has(file.path)) : reviewable;
   const agentic = config.review.context === "agentic" && !!deps.generateAgentic && !!deps.context;
+  const linked = deps.linked ?? [];
+  // What the passes saw of the linked repositories: the proof a cross-repo
+  // finding's quote is checked against, and what the summary says was used.
+  const linkedEvidence = new LinkedEvidence();
   if (config.review.context === "agentic" && !agentic) {
     warnings.push("Agentic context needs a code source and a tool-capable model call; passes used static context");
   }
@@ -285,6 +295,12 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
     return walkthroughTask;
   };
 
+  // Linked repositories reach a pass through gathered context or the agentic
+  // tools; with neither, the links cost nothing and say so.
+  if (linked.length && !agentic && !(config.review.fileContext && deps.context)) {
+    warnings.push("Linked repositories were not read: they need review.file_context on, or agentic context");
+  }
+
   // Gathered after planning, into whatever budget each pass has left, so it
   // can never cost the diff a hunk.
   let chunks: Chunk[] = plan.chunks;
@@ -299,8 +315,10 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
         budgetFor: (chunk) => contextTokenBudget(config, overhead, chunk.tokens),
         concurrency: deps.concurrency ?? 3,
         depth: config.review.impactDepth,
+        ...(linked.length ? { linked } : {}),
       });
       chunks = chunks.map((chunk, index) => ({ ...chunk, context: gathered.contexts[index] ?? "" }));
+      for (const read of gathered.linkedReads) linkedEvidence.add(read);
       reach = gathered.reach;
       warnings.push(...gathered.warnings);
     } catch (err) {
@@ -347,17 +365,17 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
         input.focus,
         lens,
         input.agentFiles,
-        { cachePrefix, lensField },
+        { cachePrefix, lensField, linked },
       );
     if (!agentic) return { chunk, lens, review: await review() };
     try {
-      const { toolContext, ...result } = await reviewChunkAgentic(
+      const { toolContext, linkedReads, ...result } = await reviewChunkAgentic(
         deps.generateAgentic!,
         changeSet,
         chunk,
         chunks.length,
         config,
-        { source: deps.context!, searches: lens.kind === "general" ? searches : specialistSearches },
+        { source: deps.context!, searches: lens.kind === "general" ? searches : specialistSearches, linked },
         input.rejectedFindings,
         manifest,
         input.focus,
@@ -365,6 +383,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
         input.agentFiles,
         { lensField },
       );
+      for (const read of linkedReads) linkedEvidence.add(read);
       return { chunk: toolContext ? { ...chunk, toolContext } : chunk, lens, review: result };
     } catch (err) {
       if (!(err instanceof ToolsUnsupportedError)) throw err;
@@ -552,10 +571,14 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
       `${orphanedCustom} custom reviewer finding${orphanedCustom === 1 ? " was" : "s were"} dropped with files whose review pass failed`,
     );
   }
+  // Before anything else, on the raw reports: a cross-repo finding whose
+  // quote the review never read is dropped before it can be merged into a
+  // twin that did not need it.
+  const counterparts = checkCounterparts(raw, linkedEvidence);
   // Uncapped: claim checks may drop findings, and the cap then takes the next
   // ones in line rather than leaving their slots empty.
   const validation = validateFindings(
-    raw,
+    counterparts.findings,
     changeSet,
     scoped.filter((file) => succeeded.some((part) => part.file === file)),
     config,
@@ -570,6 +593,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   // words; exact repeats were already merged by fingerprint. Rewordings whose
   // titles still match are merged here, without a model call.
   const lensed = mergeAcrossLenses(validation.findings, config, validation.passes);
+  if (counterparts.dropped > 0) validation.dropped.counterpart_unproven = counterparts.dropped;
   if (lensed.merged > 0) validation.dropped.duplicate = (validation.dropped.duplicate ?? 0) + lensed.merged;
   let claims: { findings: Finding[]; dropped: Partial<Record<DropReason, number>> } = { findings: lensed.findings, dropped: {} };
   const checking = config.review.checkClaims && deps.context !== undefined;
@@ -662,6 +686,12 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
     (finding) => finding.suggestion === undefined && validation.noopStripped.has(noopKey(finding)),
   ).length;
   const dropped: Partial<Record<DropReason, number>> = { ...validation.dropped };
+  // Only repositories a pass actually read from: no line in the summary means
+  // the link was not consulted, whatever the config says.
+  const read = new Set(linkedEvidence.repos());
+  const linkedContext = linked
+    .filter((link) => read.has(link.name))
+    .map((link) => ({ repo: link.name, ref: link.ref, sha: link.sha, files: linkedEvidence.files(link.name) }));
   const extra: [DropReason, number][] = [
     ...(Object.entries(claims.dropped) as [DropReason, number][]),
     ...(Object.entries(verified.dropped) as [DropReason, number][]),
@@ -698,6 +728,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
     ...(walkthrough ? { walkthrough } : {}),
     ...(input.focus ? { focus: input.focus } : {}),
     ...(input.agentFiles?.length ? { agentFiles: input.agentFiles.map((file) => file.path) } : {}),
+    ...(linkedContext.length ? { linkedContext } : {}),
     ...(skippedPasses.length ? { skippedPasses } : {}),
     ...(deep.auto ? { deepAuto: { ran: deep.run, matched: deep.auto.matched.slice(0, MAX_RISKY_AREAS) } } : {}),
     ...(increment

@@ -881,6 +881,26 @@ describe("Review detail page", () => {
     expect(within(sidebar).getByText("Agent files", { selector: "dt" }).closest("div")).toHaveTextContent("src/AGENTS.md, CLAUDE.md")
   })
 
+  it("lists the linked repositories the review read, and shows a cross-repo finding's counterpart", async () => {
+    const counterpart = { repo: "acme/backend-api", path: "src/api/response.ts", quote: "res.json({ message: code })" }
+    const result = {
+      ...detail.result!,
+      findings: detail.result!.findings.map((f, i) => (i === 0 ? { ...f, counterpart } : f)),
+      linkedContext: [{ repo: "acme/backend-api", ref: "main", sha: "abcdef1234", files: ["src/api/response.ts"] }],
+    }
+    mockApi({
+      [`GET /api/reviews/${detail.id}`]: { review: { ...detail, result } },
+      [`GET /api/reviews/${detail.id}/change`]: () => jsonResponse(502, { message: "GitHub request failed" }),
+    })
+    renderWithProviders(<App />, { route: `/reviews/${detail.id}` })
+
+    const sidebar = await screen.findByRole("complementary", { name: "Review details" })
+    expect(within(sidebar).getByText("Linked repos", { selector: "dt" }).closest("div")).toHaveTextContent("acme/backend-api@main")
+    expect(await screen.findByText("cross-repo")).toBeInTheDocument()
+    expect(screen.getByText("acme/backend-api:src/api/response.ts")).toBeInTheDocument()
+    expect(screen.getByText("res.json({ message: code })")).toBeInTheDocument()
+  })
+
   it("falls back to the branches the review recorded when the forge cannot be read", async () => {
     const result = { ...detail.result!, change: { ...detail.result!.change, headRef: "fix/login", baseRef: "develop" } }
     mockApi({

@@ -4,6 +4,7 @@ import { HttpError } from "../lib/httpError.ts";
 import { prisma } from "../lib/prisma.ts";
 import { MISSING_REVISION_MESSAGE, settingsRevision } from "../lib/settingsRevision.ts";
 import { dropRepositoriesFromTargets } from "../services/notifications.ts";
+import { dropLinksTo, workspaceRepoPaths } from "../services/linkedRepos.ts";
 import { loadReviewConfig, repoSettingsCombinedIssues, resolveDashboardLayers, unknownConnectionWarnings } from "../review/config/load.ts";
 import { directorySettingsSchema, normalizeDirectory, type DashboardOverride, type DirectorySetting } from "../review/config/schema.ts";
 import type { CombinedIssue } from "../review/config/resolve.ts";
@@ -24,6 +25,7 @@ import {
   repoConfigQuerySchema,
   repoIdParamSchema,
   updateDirectorySchema,
+  updateRepoLinksSchema,
   updateRepoSchema,
 } from "../schemas/repos.schema.ts";
 
@@ -39,6 +41,7 @@ const publicRepo = {
   settings: true,
   directories: true,
   followGlobal: true,
+  linkedRepositories: true,
   createdAt: true,
 } as const;
 
@@ -78,6 +81,7 @@ export async function listRepos(req: Request, res: Response) {
       settingsRevision: settingsRevision(repo.settings),
       directories: repo.directories,
       followGlobal: repo.followGlobal,
+      linkedRepositories: repo.linkedRepositories,
       position: repo.position,
     })),
   });
@@ -413,12 +417,34 @@ async function deleteRepositories(
   for (const repo of repos) await removeWebhook(repo, repo.connection).catch(() => undefined);
   await prisma.$transaction(async (tx) => {
     await dropRepositoriesFromTargets(tx, ids);
+    await dropLinksTo(tx, workspaceId, ids);
     await tx.ruleSuggestion.deleteMany({ where: { repositoryId: { in: ids }, status: "pending" } });
     for (const repo of repos) {
       await stripRepositoryEvidence(tx, workspaceId, { id: repo.id, host: repo.host, fullPath: repo.fullPath });
     }
     await tx.repository.deleteMany({ where: { id: { in: ids } } });
   });
+}
+
+// Replaces the repository's linked repositories. Their own column, not a
+// settings key, so they apply while the repository follows the global config.
+// Only repositories of this workspace can be linked, stored as the workspace
+// spells them; the worker resolves them again, since the repository file can
+// name anything.
+export async function updateRepoLinks(req: Request, res: Response) {
+  const { id } = repoIdParamSchema.parse(req.params);
+  const { links } = updateRepoLinksSchema.parse(req.body);
+  const repo = await loadOwnedRepo(req.workspaceId!, id);
+  const known = await workspaceRepoPaths(req.workspaceId!);
+  const stored = [];
+  for (const link of links) {
+    const match = known.find((row) => row.fullPath.toLowerCase() === link.repo.toLowerCase());
+    if (!match) throw new HttpError(400, "Validation failed", { links: [`${link.repo} is not a repository of this workspace`] });
+    if (match.id === repo.id) throw new HttpError(400, "Validation failed", { links: ["A repository cannot link to itself"] });
+    stored.push(link.ref ? { repo: match.fullPath, ref: link.ref } : { repo: match.fullPath });
+  }
+  await prisma.repository.update({ where: { id }, data: { linkedRepositories: stored } });
+  res.json({ repo: await loadPublicRepo(id) });
 }
 
 export async function deleteRepo(req: Request, res: Response) {
@@ -482,6 +508,7 @@ export async function getRepoConfig(req: Request, res: Response) {
     directories: repo.directories,
     directory,
     followGlobal: repo.followGlobal,
+    linkedRepositories: repo.linkedRepositories,
   }).catch((err: unknown) => {
     throw toHttpError(err, repo.provider);
   });
@@ -501,6 +528,7 @@ export async function getRepoConfig(req: Request, res: Response) {
         globalSettings: repo.connection.workspace.reviewSettings,
         repoSettings: repo.settings,
         followGlobal: repo.followGlobal,
+        linkedRepositories: repo.linkedRepositories,
       })
     : undefined;
   const connections = await prisma.llmCredential.findMany({

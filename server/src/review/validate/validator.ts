@@ -39,7 +39,10 @@ export type DropReason =
   | "claim_refuted"
   // A custom reviewer reported on a file its paths leave out: the pass held
   // other files too, and only those it covers were its to review.
-  | "reviewer_mismatch";
+  | "reviewer_mismatch"
+  // Cited code in a linked repository the review never read, or that does not
+  // say what the finding quotes (counterpart.ts).
+  | "counterpart_unproven";
 
 export interface ValidationResult {
   findings: Finding[];
@@ -289,6 +292,7 @@ export function validateFindings(
       source: rule ? "rule" : "llm",
       ...(rule ? { ruleId: rule.id } : {}),
       ...(config.review.checkClaims && candidate.claim ? { claim: candidate.claim } : {}),
+      ...(candidate.counterpart ? { counterpart: candidate.counterpart } : {}),
       // Without the rule id: the model does not name the rule every time, and
       // a violation filed under the rule's category should still be the same
       // finding as one the model filed there on its own.
@@ -390,6 +394,9 @@ export function mergeDuplicate(existing: Finding, candidate: Finding, config: Co
       ...(other.fixRationale ? { fixRationale: other.fixRationale } : {}),
     };
   }
+  // Counterparts were checked before any merge, so a twin's is proven too
+  // and worth keeping when the kept report cites none.
+  if (!kept.counterpart && other.counterpart) kept = { ...kept, counterpart: other.counterpart };
   if (!kept.claim || (existing.claim && candidate.claim)) return kept;
   const { claim: _claim, ...rest } = kept;
   return rest;

@@ -8,6 +8,7 @@ import { assertSafeForgeHost } from "../lib/hostSafety.ts";
 import { HttpError } from "../lib/httpError.ts";
 import { prisma } from "../lib/prisma.ts";
 import { dropRepositoriesFromTargets } from "../services/notifications.ts";
+import { dropLinksTo } from "../services/linkedRepos.ts";
 import { ForgeError } from "../review/forge/http.ts";
 import { FORGE_PROVIDERS, forgeName } from "../review/forge/providers.ts";
 import { hostOrigin } from "../review/forge/types.ts";
@@ -427,6 +428,11 @@ export async function deleteConnection(req: Request, res: Response) {
   await prisma.$transaction(async (tx) => {
     await dropRepositoriesFromTargets(
       tx,
+      connection.repositories.map((repo) => repo.id),
+    );
+    await dropLinksTo(
+      tx,
+      connection.workspaceId,
       connection.repositories.map((repo) => repo.id),
     );
     await tx.forgeConnection.delete({ where: { id: connection.id } });

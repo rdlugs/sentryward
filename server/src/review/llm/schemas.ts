@@ -10,7 +10,7 @@ import {
   severitySchema,
 } from "../core/severity.ts";
 import { SPECIALISTS, type Config } from "../config/schema.ts";
-import { CLAIM_KINDS, type Claim } from "../core/models.ts";
+import { CLAIM_KINDS, type Claim, type Counterpart } from "../core/models.ts";
 
 // What the model is asked to return. Numeric ranges and string lengths are
 // described rather than enforced in the schema, because providers' structured
@@ -58,7 +58,12 @@ export const modelFindingSchema = z.object({
 // claim is absent from a reply when review.check_claims is off; lens is only
 // asked of a review with grouped specialist passes, naming the specialist
 // that found it (null from the general pass, or when the model leaves it out).
-export type ModelFinding = Omit<z.infer<typeof modelFindingSchema>, "claim"> & { claim?: Claim | null; lens?: string | null };
+// counterpart is only asked of a review with linked repositories.
+export type ModelFinding = Omit<z.infer<typeof modelFindingSchema>, "claim"> & {
+  claim?: Claim | null;
+  lens?: string | null;
+  counterpart?: Counterpart | null;
+};
 
 export const reviewOutputSchema = z.object({
   findings: z.array(modelFindingSchema),
@@ -86,7 +91,26 @@ const reviewOutputWithLensWithoutClaimSchema = z.object({
   findings: z.array(modelFindingSchema.omit({ claim: true }).extend({ lens: lensSchema })),
 });
 
-export function reviewOutputSchemaFor(config: Config, lensField = false): z.ZodType<ReviewOutput> {
+// counterpartField: a review with linked repositories asks for the linked
+// code a cross-repo finding rests on. Like lensField, every pass of that
+// review gets it, so the passes keep one cached prefix.
+const counterpartFieldSchema = z
+  .object({
+    repo: z.string().describe("The linked repository, exactly as listed"),
+    path: z.string().describe("The file in that repository, relative to its root"),
+    quote: z.string().describe("The counterpart code, copied verbatim from what you read; a few lines at most"),
+  })
+  .nullable()
+  .describe("For a finding that rests on code in a linked repository: that code. Null otherwise");
+
+export function reviewOutputSchemaFor(config: Config, lensField = false, counterpartField = false): z.ZodType<ReviewOutput> {
+  if (counterpartField) {
+    const base = config.review.checkClaims ? modelFindingSchema : modelFindingSchema.omit({ claim: true });
+    const finding = lensField
+      ? base.extend({ lens: lensSchema, counterpart: counterpartFieldSchema })
+      : base.extend({ counterpart: counterpartFieldSchema });
+    return z.object({ findings: z.array(finding) }) as z.ZodType<ReviewOutput>;
+  }
   if (lensField) {
     return (config.review.checkClaims ? reviewOutputWithLensSchema : reviewOutputWithLensWithoutClaimSchema) as z.ZodType<ReviewOutput>;
   }
@@ -276,7 +300,18 @@ function repairFinding(value: unknown): unknown {
     confidence: numberValue(entry.confidence),
     ruleId,
     claim: repairClaim(entry.claim),
+    counterpart: repairCounterpart(entry.counterpart),
   };
+}
+
+// A malformed counterpart becomes null, which leaves an ordinary finding: the
+// counterpart check only drops findings that cite code they did not read.
+function repairCounterpart(value: unknown): Counterpart | null {
+  const counterpart = record(value);
+  const { repo, path, quote } = counterpart;
+  if (typeof repo !== "string" || typeof path !== "string" || typeof quote !== "string") return null;
+  if (!repo.trim() || !path.trim() || !quote.trim()) return null;
+  return { repo: repo.trim(), path: path.trim().replace(/^\.\//, ""), quote };
 }
 
 // A malformed claim is dropped rather than the finding: the claim only ever

@@ -66,6 +66,9 @@ export interface Finding {
   evidence: string
   evidenceNote: string
   evidenceFiles: string[]
+  // Set on a cross-repo finding: the linked repository's code it was checked
+  // against (review.linkedRepositories).
+  counterpart?: { repo: string; path: string; quote: string }
   // What review.verify made of it; absent on older results, meaning not checked.
   verification?: Verification
   source: "llm" | "tool" | "rule"
@@ -107,6 +110,7 @@ export type DropReason =
   | "rule_mismatch"
   | "claim_refuted"
   | "reviewer_mismatch"
+  | "counterpart_unproven"
 
 export interface UsageTotals {
   calls: number
@@ -214,6 +218,8 @@ export interface ReviewResult {
   // Coding-agent instruction files the review passes were shown as guidance
   // (review.agentFiles), as repository paths.
   agentFiles?: string[]
+  // Linked repositories the review actually read, with the commit and files.
+  linkedContext?: { repo: string; ref: string; sha: string; files: string[] }[]
   // Set when only the files changed since an earlier completed review were
   // reviewed again (server worker/incremental.ts).
   incremental?: { fromSha: string; toSha: string; files: string[]; carried: number }

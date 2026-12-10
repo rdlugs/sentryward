@@ -1,6 +1,8 @@
 import type { ChangeSet } from "../core/models.ts";
 import { limiter, mapLimit } from "../core/mapLimit.ts";
 import type { Chunk, ChunkPart } from "./chunk.ts";
+import type { LinkedRead, LinkedSource } from "./linked.ts";
+import { gatherLinked } from "./linkedGather.ts";
 import {
   CONTEXT_PRIORITY,
   MAX_CONTEXT_FILE_CHARS,
@@ -53,6 +55,9 @@ export interface GatherInput {
   concurrency: number;
   // Hops of callers to follow from a changed name (review.impactDepth).
   depth?: number;
+  // Linked repositories to search for the change's contract terms
+  // (linkedGather.ts).
+  linked?: LinkedSource[];
 }
 
 // A file outside the change that calls into it, directly or through others.
@@ -77,6 +82,8 @@ export interface GatheredContext {
   contexts: string[];
   // Every caller found, whether or not its block fit a pass.
   reach: ReachedCaller[];
+  // What the passes were shown of linked repositories.
+  linkedReads: LinkedRead[];
   warnings: string[];
 }
 
@@ -110,18 +117,25 @@ function roundRobin(lists: string[][]): string[] {
 // ones after it are still tried. What is left out is never an omission: the
 // diff itself was reviewed in full.
 export function fillContext(blocks: ContextBlock[], budget: number): string {
+  return fittedBlocks(blocks, budget)
+    .map((block) => block.text)
+    .join("\n\n");
+}
+
+// The blocks fillContext keeps, in the order it shows them.
+export function fittedBlocks(blocks: ContextBlock[], budget: number): ContextBlock[] {
   const seen = new Set<string>();
-  const texts: string[] = [];
+  const kept: ContextBlock[] = [];
   let used = 0;
   for (const block of [...blocks].sort((a, b) => a.priority - b.priority)) {
     if (seen.has(block.text)) continue;
     seen.add(block.text);
     const cost = block.tokens + 1;
     if (used + cost > budget) continue;
-    texts.push(block.text);
+    kept.push(block);
     used += cost;
   }
-  return texts.join("\n\n");
+  return kept;
 }
 
 // Best effort throughout: a read or search that fails leaves that context
@@ -292,6 +306,13 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
     return traces;
   }
   const tracing = traceCallers();
+  // Alongside the callers: linked searches have their own cap and source.
+  const linkedGathering = gatherLinked({
+    chunks: chunks.filter((chunk) => budgets.get(chunk)! >= MIN_CONTEXT_TOKENS),
+    linked: input.linked ?? [],
+    declared: new Set(declaredBy.keys()),
+    concurrency: input.concurrency,
+  });
 
   function callerBlocks(part: ChunkPart, callers: TracedCaller[]): ContextBlock[] {
     const changes = symbols.get(part)!.contracts;
@@ -321,15 +342,20 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
     return blocks;
   }
 
+  const linkedBlocks = await linkedGathering;
+  const linkedReads: LinkedRead[] = [];
   const contexts = await mapLimit(chunks, input.concurrency, async (chunk) => {
     const budget = budgets.get(chunk)!;
     if (budget < MIN_CONTEXT_TOKENS) return "";
     const inChunk = new Set(chunk.parts.map((part) => part.file.path));
     const blocks = (await Promise.all(chunk.parts.map((part) => partBlocks(part, inChunk)))).flat();
-    return fillContext(blocks, budget);
+    const kept = fittedBlocks([...blocks, ...(linkedBlocks.blocks.get(chunk.index) ?? [])], budget);
+    // Evidence is only what a pass was really shown.
+    for (const block of kept) if (block.linked) linkedReads.push(block.linked);
+    return kept.map((block) => block.text).join("\n\n");
   });
 
-  const warnings: string[] = [];
+  const warnings: string[] = [...linkedBlocks.warnings];
   if (failedReads.size) {
     const paths = [...failedReads].sort();
     const listed = paths.slice(0, MAX_LISTED_PATHS).join(", ");
@@ -343,5 +369,5 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
         : `Caller search failed, so passes saw no call sites: ${searchError}`,
     );
   }
-  return { contexts, reach: [...reached.values()], warnings };
+  return { contexts, reach: [...reached.values()], linkedReads, warnings };
 }

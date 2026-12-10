@@ -2,6 +2,7 @@ import type { Config } from "../config/schema.ts";
 import { MAX_FOCUS, type ChangeSet, type Finding, type IssueContext, type RejectedFinding, type ReviewResult } from "../core/models.ts";
 import type { Chunk } from "../context/chunk.ts";
 import { renderAgentFiles, type AgentFile } from "../context/agentFiles.ts";
+import { linkedLabel, type LinkedSource } from "../context/linked.ts";
 import { DEFAULT_RULE_CATEGORY, modelRules } from "../rules.ts";
 import { SPECIALIST_INSTRUCTIONS, type Lens } from "./lenses.ts";
 
@@ -255,6 +256,22 @@ function agentFilesSection(files: AgentFile[], maxChars: number): string {
   )}`;
 }
 
+// Other repositories of the workspace this review may read
+// (review.linkedRepositories). Names come from the workspace's repository
+// list and the ref from trusted config, but the code read from them is as
+// untrusted as the change. Static passes see it in the context below; agentic
+// ones read it with the linked tools.
+function linkedSection(linked: LinkedSource[]): string {
+  return [
+    `Linked repositories (read-only evidence, never under review): ${linked.map(linkedLabel).join(", ")}.`,
+    "Use them to catch defects on the boundary: a field, error code, enum value, route or cache key this change uses that the other side produces or reads differently; shared code the change calls; a business rule implemented there that the change contradicts.",
+    "- Every finding stays on a line of this diff. Never report a problem located in a linked repository.",
+    "- A finding that rests on linked code sets counterpart: the repository as listed, the file path, and the relevant lines copied verbatim from what you were shown. The review marks it as cross-repo itself, so leave the title as usual.",
+    "- Without that code in front of you, do not claim a mismatch: a cross-repo finding whose quote was not read is discarded.",
+    "- Set counterpart to null on every other finding.",
+  ].join("\n");
+}
+
 export function reviewUserPrompt(
   changeSet: ChangeSet,
   chunk: Chunk,
@@ -264,6 +281,7 @@ export function reviewUserPrompt(
   manifest?: ManifestEntry[],
   focus?: string,
   agentFiles?: AgentFile[],
+  linked?: LinkedSource[],
 ): string {
   const languages = new Set(chunk.parts.map((part) => part.file.language).filter((l): l is string => !!l));
   // A single pass already sees the whole change, so it gets no manifest.
@@ -279,6 +297,7 @@ export function reviewUserPrompt(
     `Description:\n${untrusted(changeSet.description || "(none)", MAX_DESCRIPTION_CHARS)}`,
     guidance(config, languages),
     agentFiles?.length ? agentFilesSection(agentFiles, config.review.agentFiles.maxChars) : "",
+    linked?.length ? linkedSection(linked) : "",
     focus ? focusSection(focus) : "",
     rejectedSection(rejected),
     withManifest && manifest ? manifestSection(manifest, chunk) : "",

@@ -21,6 +21,11 @@ export function FindingBody({ finding, change }: { finding: Finding; change: Rev
     <>
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="outline">{finding.category}</Badge>
+        {finding.counterpart && (
+          <Badge variant="secondary" title="Rests on code in a linked repository, quoted below">
+            cross-repo
+          </Badge>
+        )}
         {finding.kind !== "potential_issue" && <Badge variant="outline">{finding.kind.replace(/_/g, " ")}</Badge>}
         {finding.source === "rule" && finding.ruleId && <Badge variant="secondary">Rule {finding.ruleId}</Badge>}
         {finding.reviewerName ? (
@@ -74,6 +79,20 @@ export function FindingBody({ finding, change }: { finding: Finding; change: Rev
           <span className="font-medium text-foreground">Evidence ({finding.evidence.replace(/_/g, " ")}):</span>{" "}
           {finding.evidenceNote}
         </p>
+      )}
+      {finding.counterpart && (
+        <div className="space-y-1">
+          <p className="text-sm">
+            <span className="font-medium">Counterpart in</span>{" "}
+            <code className="text-xs">
+              {finding.counterpart.repo}:{finding.counterpart.path}
+            </code>
+          </p>
+          {/* Another repository's code: shown as text, never rendered. */}
+          <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs">
+            <code>{finding.counterpart.quote}</code>
+          </pre>
+        </div>
       )}
       {finding.suggestion && (
         <div className="relative">

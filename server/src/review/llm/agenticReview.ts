@@ -1,9 +1,10 @@
-import { agentTools, readsContext, type SearchBudget } from "../agent/tools.ts";
+import { agentTools, mergedReads, readsContext, type SearchBudget } from "../agent/tools.ts";
 import type { Config } from "../config/schema.ts";
 import type { ChangeSet, RejectedFinding } from "../core/models.ts";
 import type { Chunk } from "../context/chunk.ts";
 import type { AgentFile } from "../context/agentFiles.ts";
 import type { ContextSource } from "../context/gather.ts";
+import type { LinkedRead, LinkedSource } from "../context/linked.ts";
 import { ToolsUnsupportedError, agenticSystemPrompt, type AgenticResponse, type GenerateAgentic } from "./agentic.ts";
 import { chunkCacheKey, lensModelPurpose, type Lens } from "./lenses.ts";
 import { reviewLensPrompt, reviewSystemPrompt, reviewUserPrompt, type ManifestEntry } from "./prompt.ts";
@@ -24,6 +25,8 @@ import { repairReviewOutput, reviewOutputSchemaFor, type ReviewOutput } from "./
 export interface AgenticChunkReview extends ChunkReview {
   // What the pass read through its tools, as CONTEXT blocks for the verifier.
   toolContext: string;
+  // What it read of linked repositories, for the counterpart check.
+  linkedReads: LinkedRead[];
 }
 
 // A pass that starts from the same diff and gathered context as a static one,
@@ -36,7 +39,7 @@ export async function reviewChunkAgentic(
   chunk: Chunk,
   totalChunks: number,
   config: Config,
-  context: { source: ContextSource; searches: SearchBudget },
+  context: { source: ContextSource; searches: SearchBudget; linked?: LinkedSource[] },
   rejected: RejectedFinding[] = [],
   manifest?: ManifestEntry[],
   focus?: string,
@@ -48,8 +51,9 @@ export async function reviewChunkAgentic(
   const models = modelChain(config.llm, lensModelPurpose(lens));
   const errors: unknown[] = [];
   const failedAttempts: SpentTokens[] = [];
-  const schema = reviewOutputSchemaFor(config, options.lensField);
-  const system = agenticSystemPrompt(reviewSystemPrompt(config), schema, "code_review");
+  const linked = context.linked ?? [];
+  const schema = reviewOutputSchemaFor(config, options.lensField, linked.length > 0);
+  const system = agenticSystemPrompt(reviewSystemPrompt(config), schema, "code_review", linked.length > 0);
   for (const { model, connection } of models) {
     // Each model starts its own budget; the searches stay shared.
     const { tools, reads } = agentTools({ ...context, maxToolTokens: config.review.agent.maxToolTokens });
@@ -59,7 +63,7 @@ export async function reviewChunkAgentic(
         model,
         connection,
         system,
-        prompt: reviewUserPrompt(changeSet, chunk, totalChunks, config, rejected, manifest, focus, agentFiles),
+        prompt: reviewUserPrompt(changeSet, chunk, totalChunks, config, rejected, manifest, focus, agentFiles, linked),
         promptSuffix: reviewLensPrompt(config, lens),
         schema,
         schemaName: "code_review",
@@ -95,6 +99,9 @@ export async function reviewChunkAgentic(
       failedUsage: failedUsage(spent, "review", chunk.index),
       warnings: response.warnings ?? [],
       toolContext: readsContext(reads),
+      linkedReads: mergedReads(reads).flatMap(({ linked: from, path, lines, numbers }) =>
+        from ? [{ repo: from.repo, path, lines, numbers }] : [],
+      ),
     };
   }
   // One model without tools is enough for a static review to be worth it: it

@@ -162,6 +162,8 @@ function deps(
     onApproval?: () => Promise<void>;
     // Directory listings by "<ref>:<path>"; recorded as "dir:<ref>:<path>".
     dirs?: Record<string, string[]>;
+    // Code search answers by "<project>:<term>"; none means no matches.
+    search?: Record<string, string[]>;
   } = {},
 ) {
   let summaryOnForge = options.summaryOnForge ?? false;
@@ -231,9 +233,14 @@ function deps(
       reads.push(`${ref}:${path}`);
       return files[`${ref}:${path}`] ?? null;
     },
-    searchCode: async (_p: string, term: string) => {
+    searchCode: async (project: string, term: string) => {
       reads.push(`code:${term}`);
-      return [];
+      return options.search?.[`${project}:${term}`] ?? [];
+    },
+    // Every ref pins to "linkedsha": only linked repositories resolve one.
+    resolveRef: async (project: string, ref: string) => {
+      reads.push(`resolve:${project}@${ref}`);
+      return "linkedsha";
     },
     listDirAtRef: async (_p: string, path: string, ref: string) => {
       reads.push(`dir:${ref}:${path}`);
@@ -3137,5 +3144,54 @@ describe("trial runs", () => {
     await prisma.reviewJob.create({ data: { repositoryId, number: 7, headSha: "h7", trigger: "manual", trial: true, status: "completed" } });
     const hook = await enqueueFromWebhook({ repositoryId, number: 7, headSha: "h7", trigger: "webhook", event: "open" });
     expect(hook.queued).toBe(true);
+  });
+});
+
+describe("runJob with linked repositories", () => {
+  const frontendPatch = [
+    "@@ -1,1 +1,2 @@",
+    " const x = 1;",
+    '+const isNotApproved = error.response?.data?.error === "INTEGRATION_NOT_APPROVED";',
+  ].join("\n");
+  const quote = 'res.status(400).json({ message: "INTEGRATION_NOT_APPROVED" });';
+
+  it("reads a linked repository of the workspace as evidence, and posts only on the change", async () => {
+    const repo = await prisma.repository.findUniqueOrThrow({ where: { id: repositoryId } });
+    await prisma.repository.create({
+      data: { connectionId: repo.connectionId, provider: "github", host: "github.com", fullPath: "acme/backend-api", externalId: "2", defaultBranch: "main" },
+    });
+    await prisma.repository.update({
+      where: { id: repositoryId },
+      // Applied while it follows the global config: links have their own column.
+      data: { followGlobal: true, linkedRepositories: [{ repo: "acme/backend-api" }, { repo: "acme/unknown" }] },
+    });
+    const job = await claimedJob();
+    const finding = {
+      ...modelFinding({ startLine: 2, endLine: 2, title: "Reads error, backend sends message" }),
+      counterpart: { repo: "acme/backend-api", path: "src/api/response.ts", quote },
+    };
+    const { runDeps, reads, published, model } = deps(
+      { "linkedsha:src/api/response.ts": `export function sendError(res) {\n  ${quote}\n}\n` },
+      { code_review: { findings: [finding] }, walkthrough: WALKTHROUGH },
+      undefined,
+      {
+        files: [{ path: "src/app.ts", changeType: "modified", patch: frontendPatch }],
+        search: { "acme/backend-api:INTEGRATION_NOT_APPROVED": ["src/api/response.ts"] },
+      },
+    );
+
+    await runJob(job, runDeps);
+
+    const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+    expect(stored.status).toBe("completed");
+    const result = stored.result as ReviewResult;
+    expect(reads).toContain("resolve:acme/backend-api@main");
+    expect(reads).toContain("linkedsha:src/api/response.ts");
+    expect(result.linkedContext).toEqual([{ repo: "acme/backend-api", ref: "main", sha: "linkedsha", files: ["src/api/response.ts"] }]);
+    expect(result.warnings).toContain("Linked repository acme/unknown is not connected to this workspace and was not read");
+    expect(result.findings).toEqual([expect.objectContaining({ file: "src/app.ts", counterpart: finding.counterpart })]);
+    expect(model.requests.find((r) => r.schemaName === "code_review")!.prompt).toContain("acme/backend-api@main");
+    expect(published.inline.map((comment) => comment.startLine)).toEqual([2]);
+    expect(published.summaries.at(-1)).toContain("**🔗 Additional context used:** `acme/backend-api@main`");
   });
 });

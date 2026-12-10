@@ -69,6 +69,16 @@ export function hasOverrides(repo: Pick<ForgeRepo, "followGlobal" | "settings">)
 // A fallback runs on the primary connection unless it names its own.
 export type FallbackEntry = string | { model: string; connection: string }
 
+// Another repository of the workspace a review reads as evidence, at its
+// default branch unless ref names one (review.linkedRepositories).
+export interface LinkedRepository {
+  repo: string
+  ref?: string
+}
+
+// Matches the server's cap (review/config/schema.ts MAX_LINKED_REPOSITORIES).
+export const MAX_LINKED_REPOSITORIES = 3
+
 export interface ConfigOverride {
   profile?: string
   llm?: {
@@ -118,6 +128,7 @@ export interface ConfigOverride {
     agent?: { maxSteps?: number; maxToolTokens?: number; maxSearches?: number }
     deep?: { enabled?: DeepEnabled; autoOn?: RiskKind[]; specialists?: string[]; passes?: DeepPasses; scope?: DeepScope }
     agentFiles?: { enabled?: boolean; maxChars?: number }
+    linkedRepositories?: LinkedRepository[]
   }
   output?: {
     walkthrough?: boolean
@@ -226,6 +237,7 @@ export interface EffectiveConfig {
     agent: { maxSteps: number; maxToolTokens: number; maxSearches: number }
     deep: { enabled: DeepEnabled; autoOn: RiskKind[]; specialists: string[]; passes: DeepPasses; scope: DeepScope }
     agentFiles: { enabled: boolean; maxChars: number }
+    linkedRepositories: LinkedRepository[]
   }
   output: {
     walkthrough: boolean
@@ -446,6 +458,19 @@ export function useSaveRepoSettings() {
     },
     onError: (err) => {
       if (isConflict(err)) queryClient.invalidateQueries({ queryKey: ["repos"] })
+    },
+  })
+}
+
+// Replaces a repository's linked repositories as a whole.
+export function useSaveRepoLinks() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ repoId, links }: { repoId: string; links: LinkedRepository[] }) =>
+      api<{ repo: SavedRepo }>(`/repos/${repoId}/links`, { method: "PUT", body: JSON.stringify({ links }) }),
+    onSuccess: (_data, { repoId }) => {
+      queryClient.invalidateQueries({ queryKey: ["repos"] })
+      queryClient.invalidateQueries({ queryKey: ["repo-config", repoId] })
     },
   })
 }

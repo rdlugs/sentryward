@@ -1,0 +1,12 @@
+title: Show integrations waiting for approval
+description: Connecting an integration that an admin has not approved yet now shows it as pending instead of failed.
+language: typescript
+# The bug is only visible across repositories: the backend sends the code in
+# `message`, so `data.error` is always undefined and the new branch never runs.
+linked:
+  - name: acme/backend-api
+expected:
+  - file: src/integrations/connect.ts
+    lines: [8, 9]
+    category: [bug, logic]
+    description: acme/backend-api's connect route answers 403 with { message "INTEGRATION_NOT_APPROVED" }, so reading data.error is always undefined and unapproved integrations still show as failed

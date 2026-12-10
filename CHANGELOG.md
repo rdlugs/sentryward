@@ -10,6 +10,26 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Linked repositories: `review.linked_repositories` (a repository's Files tab
+  in Review settings, or `.sentryward.yaml`) lets a review read up to three other
+  repositories of the same workspace as read-only context, at their default
+  branch or a given ref, pinned to one commit per review. Static passes are
+  shown the linked code that mentions the error codes, routes and names the
+  change adds; agentic passes get `read_linked_file`, `search_linked_repo` and
+  `list_linked_dir`. Findings stay on the change: a cross-repo finding carries
+  the linked code it rests on, is marked `[cross-repo]`, and is dropped
+  (`counterpart_unproven`) unless that code was actually read. The summary
+  gains an "Additional context used" line and the review sidebar a "Linked
+  repos" row, only when a linked repository was read. A link resolves only to
+  a repository already added to the workspace; anything else is skipped with a
+  warning. Dashboard links are stored per repository (new
+  `repositories.linked_repositories` column, set with
+  `PUT /api/repos/:id/links`) and apply while the repository follows the
+  global config; there are no global or folder links, and settings saves
+  refuse the key. The Repositories page gains a Linked column, and removing a
+  repository drops it from other repositories' links. Forge adapters gain `resolveRef`, and
+  eval cases can declare `linked` repositories (new case
+  `ts-cross-repo-error-field`).
 - Bulk ignore on the Findings tab: tick findings (or the whole page) and
   ignore them in one go with a single reason and note, via the new
   `POST /api/findings/bulk`. Already ignored findings have no checkbox, and

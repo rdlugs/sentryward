@@ -41,6 +41,7 @@ const DROP_REASON_TEXT: Record<DropReason, string> = {
   rule_mismatch: "Named a rule that does not apply",
   claim_refuted: "The repository contradicted its claim",
   reviewer_mismatch: "A custom reviewer reported on a file outside its paths",
+  counterpart_unproven: "Cited code in a linked repository the review never read",
 }
 
 // A reason added on the server before the client knows it still reads as text.
@@ -310,6 +311,18 @@ function ChangeCard({ review, result }: { review: ReviewDetail; result: ReviewRe
           <Row label="Agent files">
             <span title={`Coding-agent instruction files shown to the reviewer as guidance: ${result.agentFiles.join(", ")}`}>
               {result.agentFiles.join(", ")}
+            </span>
+          </Row>
+        )}
+        {result?.linkedContext && result.linkedContext.length > 0 && (
+          // Only repositories a pass read; the commit and files are on hover.
+          <Row label="Linked repos">
+            <span
+              title={result.linkedContext
+                .map((link) => `${link.repo}@${link.ref} (${link.sha.slice(0, 7)}): ${link.files.join(", ")}`)
+                .join("\n")}
+            >
+              {result.linkedContext.map((link) => `${link.repo}@${link.ref}`).join(", ")}
             </span>
           </Row>
         )}

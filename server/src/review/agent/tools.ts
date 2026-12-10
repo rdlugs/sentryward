@@ -3,6 +3,7 @@ import { z } from "zod";
 import { estimateTokens } from "../context/budget.ts";
 import { MAX_CONTEXT_FILE_CHARS, fileLines, mergeRanges, renderContext, type LineRange } from "../context/fileContext.ts";
 import type { ContextSource, DirListing } from "../context/gather.ts";
+import { linkedLabel, type LinkedSource } from "../context/linked.ts";
 import { neutralizePassTags } from "../llm/prompt.ts";
 
 // The tools an agentic pass may call to read more of the repository than its
@@ -23,6 +24,12 @@ import { neutralizePassTags } from "../llm/prompt.ts";
 //   the conversation.
 // The worst a hostile file can then do is mislead the review of its own
 // change, which the verifier and the human reading the review still check.
+//
+// Linked repositories (review.linkedRepositories) get their own tools, with
+// the same rules: read-only, pinned to the sha the link resolved to, the repo
+// chosen from an enum of the configured links (the model cannot name any
+// other), paths relative with no "..", results wrapped and capped by the same
+// per-pass token budget and the same shared search budget.
 
 export const MAX_READ_LINES = 400;
 export const MAX_SEARCH_PATHS = 10;
@@ -67,6 +74,8 @@ export interface ReadRecord {
   path: string;
   lines: string[];
   range: LineRange;
+  // Set for a read from a linked repository: its name and ref.
+  linked?: { repo: string; ref: string };
 }
 
 // A tool result lands after the pass's own instructions, so it must not be
@@ -90,6 +99,13 @@ export interface AgentToolsInput {
   source: ContextSource;
   searches: SearchBudget;
   maxToolTokens: number;
+  linked?: LinkedSource[];
+}
+
+const REFUSED_PATH = "Refused: use a path relative to the repository root, without '..'.";
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 export function agentTools(input: AgentToolsInput) {
@@ -105,6 +121,59 @@ export function agentTools(input: AgentToolsInput) {
     return text;
   };
 
+  // read_file and read_linked_file differ only in where they read and how
+  // the revision is named; `where` is "the head revision" or a link label.
+  const readLines = async (
+    source: ContextSource,
+    requested: string,
+    startLine: number | undefined,
+    endLine: number | undefined,
+    where: string,
+    linked?: ReadRecord["linked"],
+  ): Promise<string> => {
+    if (used >= input.maxToolTokens) return BUDGET_SPENT;
+    const path = safePath(requested);
+    if (!path) return REFUSED_PATH;
+    let content: string | null;
+    try {
+      content = await source.readFile(path);
+    } catch (err) {
+      return `Could not read ${path}: ${errorText(err)}`;
+    }
+    if (content === null) return `${path} does not exist at ${where}.`;
+    if (content.length > MAX_CONTEXT_FILE_CHARS) return `${path} is too large to read.`;
+    const lines = fileLines(content);
+    if (!lines.length) return `${path} is empty.`;
+    const start = Math.min(startLine ?? 1, lines.length);
+    const end = Math.min(endLine ?? start + MAX_READ_LINES - 1, start + MAX_READ_LINES - 1, lines.length);
+    if (end < start) return `${path} has ${lines.length} lines.`;
+    const numbers = Array.from({ length: end - start + 1 }, (_, i) => start + i);
+    const more = end < lines.length ? `\n(${lines.length} lines in all; read on with startLine ${end + 1})` : "";
+    const label = linked ? `lines ${start}-${end} of linked repository ${linkedLabel({ name: linked.repo, ref: linked.ref })}` : `lines ${start}-${end}`;
+    const text = spend(untrusted(renderContext(path, label, lines, numbers) + more));
+    if (text !== BUDGET_SPENT) reads.push({ path, lines, range: { start, end }, ...(linked ? { linked } : {}) });
+    return text;
+  };
+
+  const search = async (source: ContextSource, term: string, heading: string): Promise<string> => {
+    if (used >= input.maxToolTokens) return BUDGET_SPENT;
+    if (!input.searches.take()) return "No code searches are left in this review. Read files you know of, or report.";
+    let paths: string[];
+    try {
+      paths = (await source.searchCode(term)).slice(0, MAX_SEARCH_PATHS);
+    } catch (err) {
+      // Forge errors can quote the term or response text, so they are
+      // wrapped like any other result.
+      return untrusted(`Search failed: ${errorText(err)}`);
+    }
+    const listed = paths.length ? paths.join("\n") : "(no matches)";
+    return spend(untrusted(`${heading}:\n${listed}`));
+  };
+
+  const linked = input.linked ?? [];
+  const linkedNames = linked.map((link) => link.name);
+  const linkFor = (name: string) => linked.find((link) => link.name === name);
+
   const tools = {
     read_file: tool({
       description:
@@ -115,49 +184,15 @@ export function agentTools(input: AgentToolsInput) {
         startLine: z.number().int().min(1).optional(),
         endLine: z.number().int().min(1).optional(),
       }),
-      execute: async ({ path: requested, startLine, endLine }) => {
-        if (used >= input.maxToolTokens) return BUDGET_SPENT;
-        const path = safePath(requested);
-        if (!path) return "Refused: use a path relative to the repository root, without '..'.";
-        let content: string | null;
-        try {
-          content = await input.source.readFile(path);
-        } catch (err) {
-          return `Could not read ${path}: ${err instanceof Error ? err.message : String(err)}`;
-        }
-        if (content === null) return `${path} does not exist at the head revision.`;
-        if (content.length > MAX_CONTEXT_FILE_CHARS) return `${path} is too large to read.`;
-        const lines = fileLines(content);
-        if (!lines.length) return `${path} is empty.`;
-        const start = Math.min(startLine ?? 1, lines.length);
-        const end = Math.min(endLine ?? start + MAX_READ_LINES - 1, start + MAX_READ_LINES - 1, lines.length);
-        if (end < start) return `${path} has ${lines.length} lines.`;
-        const numbers = Array.from({ length: end - start + 1 }, (_, i) => start + i);
-        const more = end < lines.length ? `\n(${lines.length} lines in all; read on with startLine ${end + 1})` : "";
-        const text = spend(untrusted(renderContext(path, `lines ${start}-${end}`, lines, numbers) + more));
-        if (text !== BUDGET_SPENT) reads.push({ path, lines, range: { start, end } });
-        return text;
-      },
+      execute: ({ path: requested, startLine, endLine }) =>
+        readLines(input.source, requested, startLine, endLine, "the head revision"),
     }),
     search_code: tool({
       description:
         "Find files mentioning a term (an identifier, best). Searches are shared by the whole review and few. " +
         "On GitHub the index covers the default branch, which can differ from this change.",
       inputSchema: z.object({ term: z.string().min(2).max(100) }),
-      execute: async ({ term }) => {
-        if (used >= input.maxToolTokens) return BUDGET_SPENT;
-        if (!input.searches.take()) return "No code searches are left in this review. Use read_file, or report.";
-        let paths: string[];
-        try {
-          paths = (await input.source.searchCode(term)).slice(0, MAX_SEARCH_PATHS);
-        } catch (err) {
-          // Forge errors can quote the term or response text, so they are
-          // wrapped like any other result.
-          return untrusted(`Search failed: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        const listed = paths.length ? paths.join("\n") : "(no matches)";
-        return spend(untrusted(`Files mentioning "${term}" (default branch index):\n${listed}`));
-      },
+      execute: ({ term }) => search(input.source, term, `Files mentioning "${term}" (default branch index)`),
     }),
     // Offered only when the source can list directories (the worker's can).
     ...(listDir && {
@@ -174,13 +209,13 @@ export function agentTools(input: AgentToolsInput) {
           const trimmed = requested.trim();
           const root = ["", ".", "./"].includes(trimmed);
           const path = root ? "" : safePath(trimmed.replace(/\/+$/, ""));
-          if (path === undefined) return "Refused: use a path relative to the repository root, without '..'.";
+          if (path === undefined) return REFUSED_PATH;
           const shown = path || "the repository root";
           let listing: DirListing | null;
           try {
             listing = await listDir(path);
           } catch (err) {
-            return `Could not list ${shown}: ${err instanceof Error ? err.message : String(err)}`;
+            return `Could not list ${shown}: ${errorText(err)}`;
           }
           if (listing === null) return `${shown} is not a directory at the head revision.`;
           // Directories first, so a capped listing still shows where to look next.
@@ -200,24 +235,105 @@ export function agentTools(input: AgentToolsInput) {
         },
       }),
     }),
+    ...(linkedNames.length > 0 && linkedTools()),
   } satisfies ToolSet;
+
+  // Tools over the linked repositories, offered only when the review has any.
+  // The enum is the scoping: a name outside it fails input validation before
+  // anything is read.
+  function linkedTools() {
+    const repo = z.enum(linkedNames as [string, ...string[]]).describe("A linked repository, as listed");
+    const listed = linked.map(linkedLabel).join(", ");
+    return {
+      read_linked_file: tool({
+        description:
+          `Read lines of a file in a linked repository (${listed}): read-only evidence from outside the change, ` +
+          `never something to report findings on. At most ${MAX_READ_LINES} lines per call; path is relative to that repository's root.`,
+        inputSchema: z.object({
+          repo,
+          path: z.string(),
+          startLine: z.number().int().min(1).optional(),
+          endLine: z.number().int().min(1).optional(),
+        }),
+        execute: ({ repo: name, path, startLine, endLine }) => {
+          const link = linkFor(name);
+          if (!link) return Promise.resolve("Refused: not a linked repository.");
+          return readLines(link.source, path, startLine, endLine, linkedLabel(link), { repo: link.name, ref: link.ref });
+        },
+      }),
+      search_linked_repo: tool({
+        description:
+          `Find files in a linked repository (${listed}) mentioning a term. Uses the same few searches as search_code.`,
+        inputSchema: z.object({ repo, term: z.string().min(2).max(100) }),
+        execute: ({ repo: name, term }) => {
+          const link = linkFor(name);
+          if (!link) return Promise.resolve("Refused: not a linked repository.");
+          return search(link.source, term, `Files in ${linkedLabel(link)} mentioning "${term}"`);
+        },
+      }),
+      list_linked_dir: tool({
+        description:
+          `List a directory of a linked repository (${listed}). Directories end in "/"; at most ${MAX_DIR_ENTRIES} entries; ` +
+          `path is relative to that repository's root ("" for the root).`,
+        inputSchema: z.object({ repo, path: z.string() }),
+        execute: async ({ repo: name, path: requested }) => {
+          if (used >= input.maxToolTokens) return BUDGET_SPENT;
+          const link = linkFor(name);
+          if (!link?.source.listDir) return "Refused: not a linked repository.";
+          const trimmed = requested.trim();
+          const path = ["", ".", "./"].includes(trimmed) ? "" : safePath(trimmed.replace(/\/+$/, ""));
+          if (path === undefined) return REFUSED_PATH;
+          let listing: DirListing | null;
+          try {
+            listing = await link.source.listDir(path);
+          } catch (err) {
+            return `Could not list ${path || "the root"} of ${link.name}: ${errorText(err)}`;
+          }
+          if (listing === null) return `${path || "The root"} is not a directory in ${linkedLabel(link)}.`;
+          const sorted = [...listing.entries].sort(
+            (a, b) => Number(!a.endsWith("/")) - Number(!b.endsWith("/")) || a.localeCompare(b),
+          );
+          const shown = sorted.slice(0, MAX_DIR_ENTRIES);
+          const more = listing.truncated || sorted.length > shown.length ? "\n(listing incomplete)" : "";
+          return spend(
+            untrusted(`Entries of ${path ? `${path}/` : "the root"} in ${linkedLabel(link)}:\n${shown.join("\n") || "(empty)"}${more}`),
+          );
+        },
+      }),
+    };
+  }
 
   return { tools, reads };
 }
 
 // What a pass read, as CONTEXT blocks for the verifier: one per file, the
 // ranges merged, so a finding is checked against the code it was found in.
+// Keyed by repository too: a linked repository can hold a file at the same
+// path as the one under review.
 export function readsContext(reads: ReadRecord[]): string {
-  const byPath = new Map<string, { lines: string[]; ranges: LineRange[] }>();
-  for (const read of reads) {
-    const entry = byPath.get(read.path) ?? { lines: read.lines, ranges: [] };
-    entry.ranges.push(read.range);
-    byPath.set(read.path, entry);
-  }
-  return [...byPath.entries()]
-    .map(([path, { lines, ranges }]) => {
-      const numbers = [...new Set(mergeRanges(ranges).flatMap((r) => Array.from({ length: r.end - r.start + 1 }, (_, i) => r.start + i)))];
-      return renderContext(path, "read by the review", lines, numbers);
-    })
+  return mergedReads(reads)
+    .map(({ path, lines, numbers, linked }) =>
+      renderContext(
+        path,
+        linked ? `read by the review from linked repository ${linkedLabel({ name: linked.repo, ref: linked.ref })}` : "read by the review",
+        lines,
+        numbers,
+      ),
+    )
     .join("\n\n");
+}
+
+// One entry per file read, its ranges merged into the line numbers shown.
+export function mergedReads(reads: ReadRecord[]) {
+  const byKey = new Map<string, { path: string; lines: string[]; ranges: LineRange[]; linked?: ReadRecord["linked"] }>();
+  for (const read of reads) {
+    const key = JSON.stringify([read.linked?.repo ?? null, read.path]);
+    const entry = byKey.get(key) ?? { path: read.path, lines: read.lines, ranges: [], ...(read.linked ? { linked: read.linked } : {}) };
+    entry.ranges.push(read.range);
+    byKey.set(key, entry);
+  }
+  return [...byKey.values()].map(({ ranges, ...entry }) => ({
+    ...entry,
+    numbers: [...new Set(mergeRanges(ranges).flatMap((r) => Array.from({ length: r.end - r.start + 1 }, (_, i) => r.start + i)))],
+  }));
 }

@@ -40,6 +40,8 @@ import { summarize } from "../review/render/json.ts";
 import { cancelledMarkdown, progressMarkdown } from "../review/render/progress.ts";
 import { recordChangeStateQuietly } from "../services/backlog.ts";
 import { adapterForConnection, type Forge } from "../services/forge.ts";
+import { resolveLinkedRepos } from "../services/linkedRepos.ts";
+import type { LinkedSource } from "../review/context/linked.ts";
 import {
   CREDENTIALS_REJECTED_REASON,
   credentialsRefused,
@@ -321,6 +323,7 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
     repoSettings: repo.settings,
     directories: repo.directories,
     followGlobal: repo.followGlobal,
+    linkedRepositories: repo.linkedRepositories,
   };
   // The repository file can only be read once the change is known, so the
   // first reads go by the dashboard settings alone. The folder is not known
@@ -779,6 +782,23 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
       agentFiles = loadedFiles.files;
       warnings.push(...loadedFiles.warnings);
     }
+    // Other repositories of the workspace, read as evidence at a commit pinned
+    // now. Resolved through the workspace's own repository list, each with
+    // its own connection, so a link reaches nothing the workspace has not
+    // added. Inside the try for the same reasons as the agent files.
+    let linked: LinkedSource[] = [];
+    if (config.review.linkedRepositories.length) {
+      const resolved = await resolveLinkedRepos({
+        workspaceId: repo.connection.workspaceId,
+        repositoryId: repo.id,
+        links: config.review.linkedRepositories,
+        adapterFor: deps.adapterFor,
+        cache: fileCache,
+        signal: watch.signal,
+      });
+      linked = resolved.links;
+      warnings.push(...resolved.warnings);
+    }
 
     result = await runReview(
       {
@@ -798,6 +818,7 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
         context,
         onProgress: progress.set,
         ...(generateAgentic ? { generateAgentic: abortableGenerateAgentic(generateAgentic, watch.signal) } : {}),
+        ...(linked.length ? { linked } : {}),
       },
     );
   } finally {

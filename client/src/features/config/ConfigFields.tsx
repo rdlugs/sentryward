@@ -1637,6 +1637,9 @@ export function ConfigFields(props: {
   // global config, a repository's settings, or one of its folders (which edits
   // like a repository, inheriting from the repository's settings).
   ownLayer?: "global" | "repoSettings" | "directory"
+  // Cards shown above a tab's own, saved on their own rather than with the
+  // form (a repository's linked repositories on the Files tab).
+  tabExtras?: Partial<Record<ConfigTab, ReactNode>>
 }) {
   const { mode, form, config, sources, inherited, disabled } = props
   const errors = props.errors ?? {}
@@ -3200,16 +3203,20 @@ export function ConfigFields(props: {
               </Card>
             )
             const aside = asides[item.value]
+            const extra = props.tabExtras?.[item.value]
             return (
               <TabsContent key={item.value} value={item.value}>
-                {aside ? (
-                  <div className={cn("grid items-start gap-4", aside.grid)}>
-                    {card}
-                    {aside.node}
-                  </div>
-                ) : (
-                  card
-                )}
+                <div className="flex flex-col gap-4">
+                  {extra}
+                  {aside ? (
+                    <div className={cn("grid items-start gap-4", aside.grid)}>
+                      {card}
+                      {aside.node}
+                    </div>
+                  ) : (
+                    card
+                  )}
+                </div>
               </TabsContent>
             )
           })}

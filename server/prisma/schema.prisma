@@ -438,6 +438,11 @@ model Repository {
   directories            Json          @default("[]")
   // When set, `settings` and `directories` are ignored and only the workspace's global config applies.
   followGlobal           Boolean       @default(true) @map("follow_global")
+  // Other repositories of the workspace its reviews read as evidence:
+  // [{ repo, ref? }], validated by linkedRepositoriesSchema. Kept out of
+  // `settings` so it applies while the repository follows the global config;
+  // a .sentryward.yaml list still replaces it.
+  linkedRepositories     Json          @default("[]") @map("linked_repositories")
   // Order an admin dragged the Repositories tab into. Null (never reordered,
   // or added since) sorts after by path, so adding a repository leaves it alone.
   position               Int?

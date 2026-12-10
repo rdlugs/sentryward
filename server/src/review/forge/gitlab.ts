@@ -481,6 +481,18 @@ export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
     }));
   }
 
+  async resolveRef(project: string, ref: string): Promise<string | null> {
+    try {
+      const commit = await this.http.json<{ id: string }>(
+        `${this.project(project)}/repository/commits/${encodeURIComponent(ref)}`,
+      );
+      return commit.id || null;
+    } catch (err) {
+      if (isNotFound(err)) return null;
+      throw err;
+    }
+  }
+
   async getFileAtRef(project: string, path: string, ref: string): Promise<string | null> {
     try {
       const res = await this.http.request(
