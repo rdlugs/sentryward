@@ -2,13 +2,15 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import RE2 from "re2";
 import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { app } from "../src/app.ts";
 import { prisma } from "../src/lib/prisma.ts";
 import { combinedRulesError, MAX_RULES, ruleSchema } from "../src/review/config/schema.ts";
-import { listLibraryRules, listPacks, loadCatalog } from "../src/review/library/catalog.ts";
+import { getLibraryRule, listLibraryRules, listPacks, loadCatalog } from "../src/review/library/catalog.ts";
 import { toRule } from "../src/review/library/schema.ts";
+import { ruleApplies } from "../src/review/rules.ts";
 import { addMember, createTeam, createUser, inWorkspace } from "./helpers/users.ts";
 
 let workspaceId: string;
@@ -60,6 +62,31 @@ describe("catalog", () => {
       const rules = pack.ruleIds.map((id) => toRule(listLibraryRules().find((rule) => rule.id === id)!));
       expect(rules.length).toBeLessThanOrEqual(MAX_RULES);
       expect(combinedRulesError(rules), pack.id).toBeUndefined();
+    }
+  });
+
+  // A pattern is checked without a model, so one with no paths would flag
+  // docs, changelogs and its own pack file wherever it is added.
+  it("limits every pattern rule to some paths", () => {
+    for (const rule of listLibraryRules()) {
+      if (rule.rule.pattern !== undefined) expect(rule.rule.paths?.length, rule.id).toBeTruthy();
+    }
+  });
+
+  it("flags disabled TLS checks in code and deploy config, not in docs or tests", () => {
+    const rule = toRule(getLibraryRule("no-disabled-tls-verification")!);
+    for (const path of ["src/http.ts", "app/client.py", "Dockerfile", "docker/Dockerfile.prod", ".env", "docker-compose.yml", ".github/workflows/ci.yml"]) {
+      expect(ruleApplies(rule, path), path).toBe(true);
+    }
+    for (const path of ["README.md", "CHANGELOG.md", "server/src/review/library/packs/security.yaml", "src/http.test.ts", "web/app.spec.tsx", "config/app.yml"]) {
+      expect(ruleApplies(rule, path), path).toBe(false);
+    }
+    const pattern = new RE2(rule.pattern!);
+    for (const line of ['process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";', "ENV NODE_TLS_REJECT_UNAUTHORIZED 0", '  NODE_TLS_REJECT_UNAUTHORIZED: "0"']) {
+      expect(pattern.test(line), line).toBe(true);
+    }
+    for (const line of ["NODE_TLS_REJECT_UNAUTHORIZED=1", 'if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") warn();', "delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;"]) {
+      expect(pattern.test(line), line).toBe(false);
     }
   });
 

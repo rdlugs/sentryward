@@ -65,14 +65,27 @@ rules:
       db.query("SELECT * FROM users WHERE email = $1", [email])
 
   - id: no-disabled-tls-verification
-    version: 1
+    version: 2
     title: Do not disable TLS certificate checks
     why: Turning off certificate verification makes every connection open to interception, and it tends to ship to production from a local workaround.
     instructions: Do not disable TLS certificate verification; fix the trust store or pass the right CA instead.
     severity: critical
     category: security
     plug_and_play: true
-    pattern: 'rejectUnauthorized\s*:\s*false|verify\s*=\s*False|InsecureSkipVerify\s*:\s*true|CURLOPT_SSL_VERIFYPEER\s*,\s*(false|0)|NODE_TLS_REJECT_UNAUTHORIZED'
+    # A pattern is checked without a model, so it is limited to source files
+    # (tests excluded) and the deploy config the setting ships in; docs and
+    # changelogs that only mention it stay out. Globs are positive only: a
+    # rule's paths match when any one does, so a "!" entry would match nearly
+    # everything.
+    paths:
+      - "**/!(*.test|*.spec).{js,jsx,ts,tsx,mjs,cjs,mts,cts,py,go,php,rb,java,kt,cs}"
+      - "**/Dockerfile*"
+      - "**/.env*"
+      - "**/{docker-,}compose*.{yml,yaml}"
+      - ".github/workflows/*.{yml,yaml}"
+      - ".gitlab-ci.yml"
+    # NODE_TLS_REJECT_UNAUTHORIZED only when set to 0, not read or compared.
+    pattern: 'rejectUnauthorized\s*:\s*false|verify\s*=\s*False|InsecureSkipVerify\s*:\s*true|CURLOPT_SSL_VERIFYPEER\s*,\s*(false|0)|NODE_TLS_REJECT_UNAUTHORIZED\s*[=:]?\s*[''"]?0\b'
 
   - id: no-hardcoded-credentials
     version: 1
