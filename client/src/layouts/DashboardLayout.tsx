@@ -2,6 +2,7 @@ import { Suspense, useState } from "react"
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router"
 import {
   Bell,
+  BookOpen,
   Bug,
   ClipboardList,
   ChevronRight,
@@ -92,6 +93,7 @@ const NAV_GROUPS: NavGroup[] = [
       { to: "/repositories", label: "Repositories", icon: FolderGit2 },
       { to: "/llm-connections", label: "LLM Connections", icon: KeyRound },
       { to: "/configuration", label: "Review settings", icon: SlidersHorizontal },
+      { to: "/rules-library", label: "Rules library", icon: BookOpen },
       { to: "/rule-suggestions", label: "Rule suggestions", icon: Lightbulb, workspaceAdmin: true },
       { to: "/notifications", label: "Notifications", icon: Bell },
       { to: "/privacy", label: "Privacy", icon: ShieldCheck },

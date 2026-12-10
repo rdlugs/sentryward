@@ -44,6 +44,10 @@ const BY_NAME: Record<string, string> = {
   Makefile: "make",
 };
 
+// Every language detectLanguage can name, e.g. to check a rules library pack's
+// `languages` against.
+export const KNOWN_LANGUAGES: ReadonlySet<string> = new Set([...Object.values(BY_EXTENSION), ...Object.values(BY_NAME)]);
+
 export function detectLanguage(path: string): string | undefined {
   const name = path.split("/").pop() ?? path;
   if (BY_NAME[name]) {

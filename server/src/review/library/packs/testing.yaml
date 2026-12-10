@@ -1,0 +1,81 @@
+id: testing
+title: Testing
+description: Tests that can fail, cover the unhappy path and stay reliable.
+featured: true
+rules:
+  - id: assertions-can-fail
+    version: 1
+    title: Tests must be able to fail
+    why: A test without a real assertion passes whatever the code does, so it gives false confidence.
+    instructions: >-
+      Flag new or changed tests that cannot fail: no assertion at all, assertions only on mocks the test
+      itself configured, assertions on constants, or async expectations that are never awaited.
+    severity: major
+    category: testing
+    plug_and_play: true
+    bad_example: |
+      it("saves the user", async () => {
+        await saveUser(user)
+      })
+    good_example: |
+      it("saves the user", async () => {
+        await saveUser(user)
+        expect(await findUser(user.id)).toMatchObject({ email: user.email })
+      })
+
+  - id: test-negative-cases
+    version: 1
+    title: Cover the failure path
+    why: Bugs hide in validation, permission and error branches, which happy-path tests never run.
+    instructions: >-
+      When a change adds validation, permission checks or error handling, its tests should include at least
+      one case where the input is rejected or the call fails. Flag new branches of that kind that no test
+      exercises in the change.
+    severity: minor
+    category: testing
+    plug_and_play: true
+
+  - id: no-focused-tests
+    version: 1
+    title: No focused tests
+    why: A committed `.only` silently skips the rest of the suite in CI.
+    instructions: Remove `.only`, `fit` and `fdescribe` before merging; they skip every other test.
+    severity: major
+    category: testing
+    languages: [javascript, typescript]
+    plug_and_play: true
+    paths: ["**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"]
+    pattern: '\b(it|describe|test|context)\.only\(|\bf(it|describe)\('
+
+  - id: skipped-tests-explained
+    version: 1
+    title: Explain skipped tests
+    why: A skipped test with no reason is never turned back on.
+    instructions: >-
+      A test that is skipped or disabled (skip, xit, xfail, t.Skip, @Disabled and similar) needs a comment
+      or message saying why and when it can be enabled again. Flag new skips without one.
+    severity: minor
+    category: testing
+    plug_and_play: true
+
+  - id: no-sleep-in-tests
+    version: 1
+    title: Do not wait on the clock in tests
+    why: Fixed sleeps make suites slow and flaky; they pass on a fast machine and fail on a loaded CI runner.
+    instructions: >-
+      Flag tests that wait for a fixed time (sleep, setTimeout, time.Sleep and similar) for something to
+      happen. Wait for the condition, use fake timers, or make the code under test signal completion.
+    severity: minor
+    category: testing
+    plug_and_play: true
+
+  - id: regression-test-for-fixes
+    version: 1
+    title: Add a regression test with a bug fix
+    why: A fix without a test that fails before it can be undone by the next refactor.
+    instructions: >-
+      When a change fixes a bug (its title, description or code says so), it should add or change a test
+      that would have failed before the fix. Mention it when no such test is in the change.
+    severity: info
+    category: testing
+    plug_and_play: true

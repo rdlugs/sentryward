@@ -2,7 +2,6 @@ import type { Request, Response } from "express";
 import { HttpError } from "../lib/httpError.ts";
 import { prisma } from "../lib/prisma.ts";
 import { Prisma } from "../generated/prisma/client.ts";
-import { dashboardOverrideSchema, type DashboardOverride, type Rule } from "../review/config/schema.ts";
 import { repoLabel, type StoredEvidence } from "../review/learn/suggest.ts";
 import {
   approveRuleSuggestionSchema,
@@ -10,8 +9,7 @@ import {
   ruleSuggestionIdParamSchema,
   saveRuleSuggestionSettingsSchema,
 } from "../schemas/ruleSuggestions.schema.ts";
-import { loadRuleAndReviewerRepositories, repositoryCombinedIssues } from "./config.controller.ts";
-import { requireRepoSettingsLists } from "./repos.controller.ts";
+import { openRuleTargets } from "../services/ruleTargets.ts";
 
 // Rule suggestions drafted by worker/ruleSuggestions.ts. Nothing reaches a
 // config layer until an admin approves one here, through the same checks as
@@ -312,77 +310,18 @@ async function lockPending(tx: Prisma.TransactionClient, workspaceId: string, id
   if (rows[0].status !== "pending") throw new HttpError(409, "This suggestion was already decided");
 }
 
-function takenId(rule: Rule): never {
-  const message = `A rule named ${rule.id} already exists there; choose another id`;
-  throw new HttpError(400, "Validation failed", { "rule.id": [message] });
-}
-
-// The saved settings with the rule added, validated as a whole: the limits on
-// rule count and total size are checked by the same schema the settings
-// pages save through.
-function withRule(saved: unknown, rule: Rule, label: string): DashboardOverride {
-  const parsed = dashboardOverrideSchema.safeParse(saved ?? {});
-  if (!parsed.success) throw new HttpError(409, `The saved ${label} settings are not valid; fix them before adding rules`);
-  if (parsed.data.rules?.some((existing) => existing.id === rule.id)) takenId(rule);
-  const next = dashboardOverrideSchema.safeParse({ ...parsed.data, rules: [...(parsed.data.rules ?? []), rule] });
-  if (!next.success) {
-    const message = next.error.issues.find((issue) => issue.path[0] === "rules")?.message ?? "These settings cannot take another rule";
-    throw new HttpError(400, "Validation failed", { rules: [message] });
-  }
-  return next.data;
-}
-
 export async function approveRuleSuggestion(req: Request, res: Response) {
   const { id } = ruleSuggestionIdParamSchema.parse(req.params);
   const { rule, target } = approveRuleSuggestionSchema.parse(req.body);
   const workspaceId = req.workspaceId!;
 
   const suggestion = await prisma.$transaction(async (tx) => {
-    // Under the workspace row lock, so concurrent approvals each add to the
-    // latest settings. The global and repository settings saves replace the
-    // whole object, so they check the revision their form loaded and refuse a
-    // stale copy that would drop this rule (lib/settingsRevision.ts); the
-    // global save takes this same lock. Taken before the suggestion's lock, in the same
-    // order as saveRuleSuggestionSettings (workspace, then suggestions), which
-    // would otherwise deadlock with this.
-    const [workspace] = await tx.$queryRaw<{ review_settings: unknown }[]>`
-      SELECT review_settings FROM workspaces WHERE id = ${workspaceId}::uuid FOR NO KEY UPDATE
-    `;
+    // The workspace row lock (openRuleTargets) comes before the suggestion's,
+    // in the same order as saveRuleSuggestionSettings (workspace, then
+    // suggestions), which would otherwise deadlock with this.
+    const targets = await openRuleTargets(tx, workspaceId);
     await lockPending(tx, workspaceId, id);
-    let appliedTarget: string;
-    if (target === "global") {
-      const settings = withRule(workspace!.review_settings, rule, "global");
-      // Global rules win, so one taking a repository or folder rule's id would
-      // silently drop that rule from its reviews. Refused here, as a repository
-      // approval is; repositories already left out stay a config page warning
-      // and do not block. Repository and folder saves take this workspace's
-      // lock first, so none can add a clashing rule while this commits.
-      const repos = await loadRuleAndReviewerRepositories(tx, workspaceId);
-      const before = new Set(repositoryCombinedIssues(repos, workspace!.review_settings));
-      const issues = repositoryCombinedIssues(repos, settings).filter((issue) => !before.has(issue));
-      if (issues.length) throw new HttpError(400, "Validation failed", { "rule.id": issues });
-      await tx.workspace.update({ where: { id: workspaceId }, data: { reviewSettings: settings } });
-      appliedTarget = "global";
-    } else {
-      // Same row lock as the repository and folder saves (repos.controller.ts).
-      const [repo] = await tx.$queryRaw<{ id: string }[]>`
-        SELECT r.id FROM repositories r JOIN forge_connections c ON c.id = r.connection_id
-        WHERE r.id = ${target.repositoryId}::uuid AND c.workspace_id = ${workspaceId}::uuid
-        FOR UPDATE OF r
-      `;
-      if (!repo) throw new HttpError(404, "Repository not found");
-      const saved = await tx.repository.findUniqueOrThrow({
-        where: { id: repo.id },
-        select: { settings: true, directories: true, followGlobal: true },
-      });
-      if (saved.followGlobal) {
-        throw new HttpError(409, "This repository follows the global settings, so its own rules would be ignored: choose Global, or give it settings of its own first");
-      }
-      const settings = withRule(saved.settings, rule, "repository");
-      requireRepoSettingsLists(workspace!.review_settings, saved, settings, false, ["rules"]);
-      await tx.repository.update({ where: { id: repo.id }, data: { settings } });
-      appliedTarget = repo.id;
-    }
+    const { targetKey: appliedTarget } = await targets.add(target, [rule]);
     return tx.ruleSuggestion.update({
       where: { id },
       data: {

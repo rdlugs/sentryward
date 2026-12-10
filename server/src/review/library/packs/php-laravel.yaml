@@ -1,0 +1,79 @@
+id: php-laravel
+title: PHP and Laravel
+description: Mass assignment, raw queries, authorization and configuration in Laravel apps.
+rules:
+  - id: laravel-guard-mass-assignment
+    version: 1
+    title: Do not unguard models
+    why: An empty $guarded lets any request field, such as is_admin, be written through create or update.
+    instructions: List assignable attributes in `$fillable` instead of setting `$guarded` to an empty array.
+    severity: major
+    category: security
+    languages: [php]
+    paths: ["**/*.php"]
+    plug_and_play: true
+    pattern: '\$guarded\s*=\s*\[\s*\]'
+
+  - id: laravel-no-raw-sql-with-input
+    version: 1
+    title: Bind values in raw queries
+    why: DB::raw, whereRaw and selectRaw with interpolated input are SQL injection.
+    instructions: >-
+      Values in DB::raw, whereRaw, selectRaw, orderByRaw and DB::statement must be passed as bindings, never
+      interpolated or concatenated into the SQL string. Column names from input need an allow-list.
+    severity: critical
+    category: security
+    languages: [php]
+    plug_and_play: true
+    bad_example: |
+      User::whereRaw("email = '$email'")->first();
+    good_example: |
+      User::whereRaw('email = ?', [$email])->first();
+
+  - id: laravel-authorize-actions
+    version: 1
+    title: Authorize controller actions
+    why: Route middleware proves who the user is, not that they may touch this record.
+    instructions: >-
+      Controller actions that read or change a specific model must authorize it (policies, Gate,
+      $this->authorize, authorizeResource, or a FormRequest authorize method). Flag new actions without one.
+    severity: critical
+    category: security
+    languages: [php]
+    plug_and_play: true
+
+  - id: laravel-form-request-validation
+    version: 1
+    title: Validate input before using it
+    why: $request->all() passed to a model or query takes every field the client sends.
+    instructions: >-
+      Validate request input with a FormRequest or $request->validate() and use the validated data. Flag
+      $request->all() or $request->input() passed to create, update, fill or queries without validation.
+    severity: major
+    category: security
+    languages: [php]
+    plug_and_play: true
+
+  - id: laravel-env-only-in-config
+    version: 1
+    title: Read env() only in config files
+    why: Once config is cached, env() returns null everywhere outside config/, so the app breaks only in production.
+    instructions: Call `env()` only in config files and read the value with `config()` elsewhere.
+    severity: major
+    category: bug
+    languages: [php]
+    paths: ["app/**/*.php", "routes/**/*.php", "resources/**/*.php", "database/**/*.php"]
+    plug_and_play: true
+    pattern: '(^|[^>\w$:])env\('
+
+  - id: laravel-eager-load-relations
+    version: 1
+    title: Eager load relations used in loops
+    why: Touching a relation inside a loop runs one query per item (N+1), which grows with the data.
+    instructions: >-
+      When code iterates over models and accesses a relation on each, load it up front with with() or
+      load(). Flag new loops, views and resources that lazily load a relation per item.
+    severity: major
+    category: performance
+    languages: [php]
+    plug_and_play: true

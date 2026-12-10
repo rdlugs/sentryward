@@ -18,7 +18,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
-import { ChevronRight, Info, MessageSquareOff, PanelRightClose, PanelRightOpen, Plus, RotateCcw, Trash2 } from "lucide-react"
+import { BookOpen, ChevronRight, Info, MessageSquareOff, PanelRightClose, PanelRightOpen, Plus, RotateCcw, Trash2 } from "lucide-react"
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect"
 import { SegmentedControl } from "@/components/SegmentedControl"
 import { TagInput } from "@/components/TagInput"
@@ -1257,7 +1257,13 @@ function RulesField(props: {
           </div>
         )
       })}
-      <div>
+      {rows.length === 0 && (
+        <FieldDescription className="text-xs">
+          No rules of its own yet. The rules library has ready-made ones, including plug-and-play rules that work in any
+          codebase.
+        </FieldDescription>
+      )}
+      <div className="flex flex-wrap gap-2">
         <Button
           type="button"
           variant="outline"
@@ -1267,6 +1273,12 @@ function RulesField(props: {
         >
           <Plus />
           Add rule
+        </Button>
+        <Button type="button" variant="ghost" size="sm" asChild>
+          <Link to={rows.length === 0 ? "/rules-library?plugAndPlay=true" : "/rules-library"}>
+            <BookOpen />
+            Browse the library
+          </Link>
         </Button>
       </div>
       {props.config && props.config.rules.length > 0 && (

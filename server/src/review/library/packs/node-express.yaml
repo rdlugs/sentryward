@@ -1,0 +1,63 @@
+id: node-express
+title: Node.js and Express
+description: Request handling, async errors and process safety in Node.js services.
+rules:
+  - id: express-async-errors
+    version: 1
+    title: Route async errors to the error handler
+    why: In Express 4, a rejected promise in a handler never reaches the error middleware and the request hangs or crashes the process.
+    instructions: >-
+      Async route handlers and middleware must pass failures to the error handler: Express 5, a wrapper
+      that catches rejections, or try/catch calling next(err). Flag async handlers in Express 4 code with
+      none of these. Also flag promises started in a handler without being awaited or caught.
+    severity: major
+    category: reliability
+    languages: [javascript, typescript]
+    plug_and_play: true
+
+  - id: express-validate-request
+    version: 1
+    title: Validate request bodies and params with a schema
+    why: Handlers that trust req.body pass wrong types and unexpected fields straight to the database.
+    instructions: >-
+      New Express handlers should parse req.body, req.query and req.params with the project's schema
+      library (zod, joi, express-validator and similar) before using them, and pass only the parsed result on.
+    severity: major
+    category: security
+    languages: [javascript, typescript]
+    plug_and_play: true
+
+  - id: node-no-shell-with-input
+    version: 1
+    title: No shell commands built from input
+    why: exec and shell:true run a string through a shell, so any input in it can run arbitrary commands.
+    instructions: >-
+      Do not pass request data or other untrusted values to child_process.exec, execSync or spawn with
+      shell: true. Use execFile or spawn with an argument array and no shell.
+    severity: critical
+    category: security
+    languages: [javascript, typescript]
+    plug_and_play: true
+
+  - id: node-no-sync-io-in-handlers
+    version: 1
+    title: No blocking file system calls in request handlers
+    why: Sync file system calls block the event loop and stall every other request.
+    instructions: Use the async file system API in request handlers; sync calls block every request in the process.
+    severity: minor
+    category: performance
+    languages: [javascript, typescript]
+    paths: ["**/{routes,controllers,handlers,middleware}/**/*.{js,ts,mjs,cjs,mts,cts}"]
+    pattern: '\b(readFileSync|writeFileSync|appendFileSync|readdirSync|statSync|existsSync)\('
+
+  - id: node-parallel-independent-awaits
+    version: 1
+    title: Run independent awaits in parallel
+    why: Awaiting independent calls one by one, often in a loop, multiplies latency.
+    instructions: >-
+      Flag loops or sequences that await independent I/O calls one at a time when they could run together
+      with Promise.all (with a concurrency limit for large or unbounded lists). Ordered or dependent calls are fine.
+    severity: minor
+    category: performance
+    languages: [javascript, typescript]
+    plug_and_play: true
