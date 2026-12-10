@@ -15,9 +15,11 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   Node.js/Express, Python, Go, PHP/Laravel), with search and filters for
   severity, language, pack and plug-and-play. Each rule shows why it matters,
   its instructions, bad and good examples, and its paths and pattern. Owners
-  and admins copy a rule to any mix of the global settings, repositories and
-  folders, all or nothing, or add a whole pack to one place, leaving out the
-  rules they untick and skipping ids already there. A copy is an ordinary rule
+  and admins copy a rule to several places that do not overlap (Global, or
+  repositories and folders, never a place together with one it already
+  reaches), all or nothing, or add a whole pack to one place, leaving out the
+  rules they untick and skipping ids already there or already provided by a
+  broader layer (reported as inherited). A copy is an ordinary rule
   and goes through the same checks as a settings save. Where each rule was
   copied, and from which library version, is kept in the new
   `library_rule_adoptions` table. Packs are YAML files in

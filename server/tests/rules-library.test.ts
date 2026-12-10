@@ -276,18 +276,43 @@ describe("adding a rule", () => {
   });
 
   it("adds to several targets all or nothing", async () => {
+    // acme/web still follows the global settings. Whichever repository is
+    // added first (targets go in id order), the transaction rolls back.
     const repo = await githubRepo();
-    const res = await add("go-check-errors", ["global", { repositoryId: repo.id }]);
+    const other = await githubRepo("acme/api", "901");
+    await prisma.repository.update({ where: { id: other.id }, data: { followGlobal: false } });
+    const res = await add("go-check-errors", [{ repositoryId: other.id }, { repositoryId: repo.id }]);
     expect(res.status).toBe(409);
-    expect((await globalSettings()).rules).toBeUndefined();
+    expect((await prisma.repository.findUniqueOrThrow({ where: { id: other.id } })).settings).toEqual({});
     expect(await prisma.libraryRuleAdoption.count()).toBe(0);
 
-    const other = await githubRepo("acme/api", "901");
     await prisma.repository.updateMany({ data: { followGlobal: false } });
     const ok = await add("go-wrap-errors", [{ repositoryId: other.id }, { repositoryId: repo.id }, { repositoryId: repo.id }]);
     expect(ok.status).toBe(200);
     expect(ok.body.added).toHaveLength(2);
     expect(await prisma.libraryRuleAdoption.count()).toBe(2);
+  });
+
+  it("refuses targets that overlap, writing nothing", async () => {
+    const repo = await githubRepo();
+    await prisma.repository.update({
+      where: { id: repo.id },
+      data: { followGlobal: false, directories: [{ path: "services/api", settings: {} }] },
+    });
+
+    const withGlobal = await add("go-check-errors", ["global", { repositoryId: repo.id, path: "services/api" }]);
+    expect(withGlobal.status).toBe(400);
+    expect(withGlobal.body.errors.targets[0]).toContain("Global");
+
+    const withFolder = await add("go-check-errors", [{ repositoryId: repo.id }, { repositoryId: repo.id, path: "services/api" }]);
+    expect(withFolder.status).toBe(400);
+    expect(withFolder.body.errors.targets[0]).toContain("folders");
+
+    expect((await globalSettings()).rules).toBeUndefined();
+    const saved = await prisma.repository.findUniqueOrThrow({ where: { id: repo.id } });
+    expect(saved.settings).toEqual({});
+    expect(saved.directories).toEqual([{ path: "services/api", settings: {} }]);
+    expect(await prisma.libraryRuleAdoption.count()).toBe(0);
   });
 
   it("does not add to another workspace's repository", async () => {
@@ -339,12 +364,45 @@ describe("adding a pack", () => {
     });
     const res = await addPack("security", { target: "global", exclude: [second] });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ targetKey: "global", added: rest, alreadyPresent: [first] });
+    expect(res.body).toEqual({ targetKey: "global", added: rest, alreadyPresent: [first], inherited: [] });
     const rules = (await globalSettings()).rules!;
     expect(rules.map((rule) => rule.id)).toEqual([first, ...rest]);
     // The workspace's own rule with that id is kept as it was, and not counted as a copy.
     expect(rules[0]).toMatchObject({ description: "Our own version." });
     expect((await prisma.libraryRuleAdoption.findMany()).map((row) => row.ruleId).sort()).toEqual([...rest].sort());
+  });
+
+  it("skips rules the global settings already hold when adding to a repository", async () => {
+    const [first, ...rest] = securityIds();
+    expect((await request(app).post(`/api/rules/library/${first}/add`).set("Cookie", cookie).send({ targets: ["global"] })).status).toBe(200);
+    const repo = await githubRepo();
+    await prisma.repository.update({ where: { id: repo.id }, data: { followGlobal: false } });
+
+    const res = await addPack("security", { target: { repositoryId: repo.id } });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ targetKey: repo.id, added: rest, alreadyPresent: [], inherited: [first] });
+    const saved = (await prisma.repository.findUniqueOrThrow({ where: { id: repo.id } })).settings as { rules: { id: string }[] };
+    expect(saved.rules.map((rule) => rule.id)).toEqual(rest);
+  });
+
+  it("skips rules the repository already holds when adding to one of its folders", async () => {
+    const [first, ...rest] = securityIds();
+    const repo = await githubRepo();
+    await prisma.repository.update({
+      where: { id: repo.id },
+      data: {
+        followGlobal: false,
+        settings: { rules: [{ id: first!, description: "Our own version.", severity: "minor" }] },
+        directories: [{ path: "services/api", settings: {} }],
+      },
+    });
+
+    const res = await addPack("security", { target: { repositoryId: repo.id, path: "services/api" } });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ targetKey: `${repo.id}:services/api`, added: rest, alreadyPresent: [], inherited: [first] });
+    const saved = await prisma.repository.findUniqueOrThrow({ where: { id: repo.id } });
+    const folder = (saved.directories as { settings: { rules: { id: string }[] } }[])[0]!;
+    expect(folder.settings.rules.map((rule) => rule.id)).toEqual(rest);
   });
 
   it("writes nothing when the pack would break the rule limit", async () => {

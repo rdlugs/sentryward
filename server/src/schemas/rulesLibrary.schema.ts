@@ -31,8 +31,31 @@ export const libraryRuleIdParamSchema = z.object({ id: z.string().min(1).max(64)
 
 export const libraryPackParamSchema = z.object({ pack: z.string().min(1).max(64) });
 
+// Rules combine across layers, so a copy in a broader layer already reaches
+// the narrower ones under it, and adding the same id there too is refused as
+// a clash (review/config/resolve.ts). Overlapping picks are turned away here,
+// with a reason, instead of failing half way through the transaction.
+function overlapIssue(targets: z.infer<typeof ruleTargetSchema>[]): string | undefined {
+  const repos = targets.filter((target) => target !== "global");
+  if (targets.includes("global") && repos.length) {
+    return "Global rules already apply to every repository: choose Global or repositories, not both";
+  }
+  const whole = new Set(repos.filter((target) => target.path === undefined).map((target) => target.repositoryId));
+  if (repos.some((target) => target.path !== undefined && whole.has(target.repositoryId))) {
+    return "A repository's rules already apply to its folders: choose the repository or its folders, not both";
+  }
+  return undefined;
+}
+
 export const addLibraryRuleSchema = z.object({
-  targets: z.array(ruleTargetSchema).min(1, "Choose where to add the rule").max(MAX_ADD_TARGETS, `At most ${MAX_ADD_TARGETS} targets at once`),
+  targets: z
+    .array(ruleTargetSchema)
+    .min(1, "Choose where to add the rule")
+    .max(MAX_ADD_TARGETS, `At most ${MAX_ADD_TARGETS} targets at once`)
+    .superRefine((targets, ctx) => {
+      const message = overlapIssue(targets);
+      if (message) ctx.addIssue({ code: "custom", message });
+    }),
 });
 
 export const addLibraryPackSchema = z.object({

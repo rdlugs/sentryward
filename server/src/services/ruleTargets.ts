@@ -30,6 +30,9 @@ export interface AddedRules {
   added: Rule[];
   // Ids the target already had, left as they were (skipExisting only).
   alreadyPresent: string[];
+  // Ids a broader layer under the target already holds, which reach the
+  // target from there (skipExisting only): adding them would be a clash.
+  inherited: string[];
 }
 
 function takenId(id: string): never {
@@ -37,24 +40,35 @@ function takenId(id: string): never {
   throw new HttpError(400, "Validation failed", { "rule.id": [message] });
 }
 
+// The rule ids a saved settings layer holds. One that no longer parses holds
+// none here; the save of that layer reports it.
+function savedRuleIds(saved: unknown): Set<string> {
+  const parsed = dashboardOverrideSchema.safeParse(saved ?? {});
+  return new Set(parsed.success ? (parsed.data.rules ?? []).map((rule) => rule.id) : []);
+}
+
 // The saved settings with the rules added, validated as a whole: the limits on
 // rule count and total size are checked by the same schema the settings
-// pages save through.
-function withRules(saved: unknown, rules: Rule[], label: string, skipExisting: boolean) {
+// pages save through. With skipExisting, ids the target or a layer under it
+// (`heldBelow`) already holds are left out and reported instead of refused.
+function withRules(saved: unknown, rules: Rule[], label: string, skipExisting: boolean, heldBelow: Set<string> = new Set()) {
   const parsed = dashboardOverrideSchema.safeParse(saved ?? {});
   if (!parsed.success) throw new HttpError(409, `The saved ${label} settings are not valid; fix them before adding rules`);
   const existing = new Set((parsed.data.rules ?? []).map((rule) => rule.id));
   const alreadyPresent = rules.filter((rule) => existing.has(rule.id)).map((rule) => rule.id);
   if (alreadyPresent.length && !skipExisting) takenId(alreadyPresent[0]!);
-  const added = rules.filter((rule) => !existing.has(rule.id));
-  if (!added.length) return { settings: parsed.data, added, alreadyPresent };
+  // Without skipExisting these stay in `added`, and the layer checks refuse
+  // them with the clash message, as before.
+  const inherited = skipExisting ? rules.filter((rule) => !existing.has(rule.id) && heldBelow.has(rule.id)).map((rule) => rule.id) : [];
+  const added = rules.filter((rule) => !existing.has(rule.id) && !inherited.includes(rule.id));
+  if (!added.length) return { settings: parsed.data, added, alreadyPresent, inherited };
   const next = dashboardOverrideSchema.safeParse({ ...parsed.data, rules: [...(parsed.data.rules ?? []), ...added] });
   if (!next.success) {
     const fallback = added.length === 1 ? "These settings cannot take another rule" : "These settings cannot take these rules";
     const message = next.error.issues.find((issue) => issue.path[0] === "rules")?.message ?? fallback;
     throw new HttpError(400, "Validation failed", { rules: [message] });
   }
-  return { settings: next.data, added, alreadyPresent };
+  return { settings: next.data, added, alreadyPresent, inherited };
 }
 
 // Opens a run of adds inside `tx`. Takes the workspace row lock first, so
@@ -86,7 +100,7 @@ export async function openRuleTargets(tx: Prisma.TransactionClient, workspaceId:
       await tx.workspace.update({ where: { id: workspaceId }, data: { reviewSettings: settings as Prisma.InputJsonValue } });
       globalSettings = settings;
     }
-    return { target: "global", targetKey: "global", added, alreadyPresent };
+    return { target: "global", targetKey: "global", added, alreadyPresent, inherited: [] };
   }
 
   async function lockRepository(repositoryId: string) {
@@ -112,12 +126,18 @@ export async function openRuleTargets(tx: Prisma.TransactionClient, workspaceId:
         "This repository follows the global settings, so its own rules would be ignored: choose Global, or give it settings of its own first",
       );
     }
-    const { settings, added, alreadyPresent } = withRules(saved.settings, rules, "repository", skipExisting);
+    const { settings, added, alreadyPresent, inherited } = withRules(
+      saved.settings,
+      rules,
+      "repository",
+      skipExisting,
+      savedRuleIds(globalSettings),
+    );
     if (added.length) {
       requireRepoSettingsLists(globalSettings, saved, settings, false, ["rules"]);
       await tx.repository.update({ where: { id: repositoryId }, data: { settings: settings as Prisma.InputJsonValue } });
     }
-    return { target: { repositoryId }, targetKey: repositoryId, added, alreadyPresent };
+    return { target: { repositoryId }, targetKey: repositoryId, added, alreadyPresent, inherited };
   }
 
   async function addDirectory(repositoryId: string, rawPath: string, rules: Rule[], skipExisting: boolean): Promise<AddedRules> {
@@ -135,9 +155,10 @@ export async function openRuleTargets(tx: Prisma.TransactionClient, workspaceId:
     const path = normalizeDirectory(rawPath);
     const index = current.data.findIndex((dir) => dir.path === path);
     if (index === -1) throw new HttpError(404, "Folder not found");
-    const { settings, added, alreadyPresent } = withRules(current.data[index]!.settings, rules, "folder", skipExisting);
+    const heldBelow = new Set([...savedRuleIds(globalSettings), ...savedRuleIds(saved.settings)]);
+    const { settings, added, alreadyPresent, inherited } = withRules(current.data[index]!.settings, rules, "folder", skipExisting, heldBelow);
     const target = { repositoryId, path };
-    if (!added.length) return { target, targetKey: targetKey(target), added, alreadyPresent };
+    if (!added.length) return { target, targetKey: targetKey(target), added, alreadyPresent, inherited };
     const dirs = current.data.map((dir, i) => (i === index ? { path, settings: settings as DashboardOverride } : dir));
     const parsed = directorySettingsSchema.safeParse(dirs);
     if (!parsed.success) {
@@ -153,12 +174,12 @@ export async function openRuleTargets(tx: Prisma.TransactionClient, workspaceId:
     const issues = folderIssues(parsed.data).filter((message) => !before.has(message));
     if (issues.length) throw new HttpError(400, "Validation failed", { rules: issues });
     await tx.repository.update({ where: { id: repositoryId }, data: { directories: parsed.data as Prisma.InputJsonValue } });
-    return { target, targetKey: targetKey(target), added, alreadyPresent };
+    return { target, targetKey: targetKey(target), added, alreadyPresent, inherited };
   }
 
   return {
-    // Adds `rules` to `target`. A rule whose id the target already has is
-    // refused, or with skipExisting left as it is and reported.
+    // Adds `rules` to `target`. A rule whose id the target, or a layer under
+    // it, already has is refused, or with skipExisting left out and reported.
     add(target: RuleTarget, rules: Rule[], { skipExisting = false }: { skipExisting?: boolean } = {}): Promise<AddedRules> {
       if (target === "global") return addGlobal(rules, skipExisting);
       if (target.path === undefined) return addRepository(target.repositoryId, rules, skipExisting);

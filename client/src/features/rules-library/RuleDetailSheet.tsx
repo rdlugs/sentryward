@@ -66,7 +66,7 @@ function AddForm(props: { rule: LibraryRuleDetail; repos: ForgeRepo[] }) {
   const [error, setError] = useState<string>()
   const [justAdded, setJustAdded] = useState(false)
   const added = new Set(props.rule.addedTo.map((place) => place.targetKey))
-  const options = targetOptions(props.repos, added)
+  const options = targetOptions(props.repos, added, values)
 
   async function onAdd() {
     setError(undefined)

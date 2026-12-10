@@ -2704,8 +2704,8 @@ a folder. See [Rules library](#rules-library).
 | GET    | `/api/rules/library?q=&severity=&language=&pack=&plugAndPlay=&page=` | Matching rules, 24 per page, with `total`, `facets` (counts per severity, language and pack, each ignoring its own filter) and `packs`. Each rule lists `addedTo`, the places it was copied that still hold it. A language filter keeps rules for any language |
 | GET    | `/api/rules/library/packs` | Every pack with its rules |
 | GET    | `/api/rules/library/:id` | The rule's detail: `why`, `instructions`, `paths`, `pattern`, `goodExample`, `badExample` and `addedTo` |
-| POST   | `/api/rules/library/:id/add` | `{ "targets": [target, ...] }` (1-20). Copies the rule to every target in one transaction; 400 for an id already there or a limit, 404 for an unknown repository or folder, 409 for a repository that follows the global config |
-| POST   | `/api/rules/library/packs/:pack/add` | `{ "target", "exclude": [ruleId, ...] }`. Copies the pack's rules, less those excluded, to one target and returns `{ targetKey, added, alreadyPresent }` |
+| POST   | `/api/rules/library/:id/add` | `{ "targets": [target, ...] }` (1-20). Copies the rule to every target in one transaction; 400 for targets that overlap (Global with any repository or folder, or a repository with one of its folders), an id already there or set in a broader layer, or a limit, 404 for an unknown repository or folder, 409 for a repository that follows the global config |
+| POST   | `/api/rules/library/packs/:pack/add` | `{ "target", "exclude": [ruleId, ...] }`. Copies the pack's rules, less those excluded, to one target and returns `{ targetKey, added, alreadyPresent, inherited }`: `alreadyPresent` are ids the target had, `inherited` ids a broader layer under it already holds (Global for a repository; Global or the repository for a folder), both left out |
 
 </details>
 

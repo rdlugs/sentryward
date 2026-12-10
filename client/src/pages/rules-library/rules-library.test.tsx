@@ -129,8 +129,13 @@ describe("Rules library page", () => {
 
   it("shows a rule's detail and adds it to several targets", async () => {
     let posted: unknown
+    const web = "11111111-1111-4111-8111-111111111111"
+    const api = "33333333-3333-4333-8333-333333333333"
     mockApi({
       ...base,
+      "GET /api/repos": {
+        repos: [...base["GET /api/repos"].repos, repo(api, "acme/api")],
+      },
       "GET /api/rules/library/no-secrets-in-logs": { rule: secretsDetail },
       "POST /api/rules/library/no-secrets-in-logs/add": (init?: RequestInit) => {
         posted = JSON.parse(String(init?.body))
@@ -149,16 +154,27 @@ describe("Rules library page", () => {
     expect(await within(sheet).findByText("Choose where to add the rule")).toBeInTheDocument()
 
     await userEvent.click(within(sheet).getByRole("combobox", { name: "Add to" }))
-    await userEvent.click(await screen.findByRole("option", { name: /Global settings/ }))
-    await userEvent.click(await screen.findByRole("option", { name: /acme\/web · services\/api/ }))
     // A repository following the global settings cannot take rules of its own.
-    expect(screen.getByRole("option", { name: /^acme\/legacy/ })).toHaveAttribute("aria-disabled", "true")
+    expect(await screen.findByRole("option", { name: /^acme\/legacy/ })).toHaveAttribute("aria-disabled", "true")
+
+    // Global already reaches every repository and folder, so picking it rules them out.
+    await userEvent.click(screen.getByRole("option", { name: /^Global settings/ }))
+    const folder = () => screen.getByRole("option", { name: /acme\/web · services\/api/ })
+    expect(folder()).toHaveAttribute("aria-disabled", "true")
+    expect(folder()).toHaveTextContent("Covered by Global settings")
+    expect(screen.getByRole("option", { name: /^acme\/api/ })).toHaveAttribute("aria-disabled", "true")
+    await userEvent.click(screen.getByRole("option", { name: /^Global settings/ }))
+
+    // Two repositories do not overlap; one of them rules out its own folders and Global.
+    await userEvent.click(screen.getByRole("option", { name: /^acme\/web$/ }))
+    await userEvent.click(screen.getByRole("option", { name: /^acme\/api/ }))
+    expect(folder()).toHaveAttribute("aria-disabled", "true")
+    expect(folder()).toHaveTextContent("Covered by the repository's settings")
+    expect(screen.getByRole("option", { name: /^Global settings/ })).toHaveAttribute("aria-disabled", "true")
     await userEvent.keyboard("{Escape}")
     await userEvent.click(within(sheet).getByRole("button", { name: "Add to my rules" }))
 
-    await waitFor(() =>
-      expect(posted).toEqual({ targets: ["global", { repositoryId: "11111111-1111-4111-8111-111111111111", path: "services/api" }] }),
-    )
+    await waitFor(() => expect(posted).toEqual({ targets: [{ repositoryId: web }, { repositoryId: api }] }))
     expect(await screen.findByText(/Added no-secrets-in-logs to/)).toBeInTheDocument()
   })
 
@@ -186,7 +202,7 @@ describe("Rules library page", () => {
       ...base,
       "POST /api/rules/library/packs/security/add": (init?: RequestInit) => {
         posted = JSON.parse(String(init?.body))
-        return jsonResponse(200, { targetKey: "global", added: ["no-secrets-in-logs"], alreadyPresent: [] })
+        return jsonResponse(200, { targetKey: "global", added: ["no-secrets-in-logs"], alreadyPresent: [], inherited: [] })
       },
     })
     renderWithProviders(<App />, { route: "/rules-library" })
@@ -277,6 +293,28 @@ describe("Rules library page", () => {
     expect(within(dialog).getByRole("button", { name: "Add 0 rules" })).toBeDisabled()
     await userEvent.click(within(dialog).getByRole("button", { name: "Select all" }))
     expect(within(dialog).getByRole("button", { name: "Add 1 rule" })).toBeEnabled()
+  })
+
+  it("marks pack rules a broader layer already provides as inherited", async () => {
+    const adopted = { targetKey: "global", repositoryId: null, path: null, label: "Global", libraryVersion: 1 }
+    mockApi({
+      ...base,
+      "GET /api/rules/library/packs": {
+        packs: [{ ...securityPack, rules: [{ ...secrets, addedTo: [adopted] }, securityPack.rules[1]!] }, { ...packs[1]!, rules: [bareExcept] }],
+      },
+      "POST /api/rules/library/packs/security/add": () =>
+        jsonResponse(200, { targetKey: "11111111-1111-4111-8111-111111111111", added: ["strong-password-hashing"], alreadyPresent: [], inherited: [] }),
+    })
+    renderWithProviders(<App />, { route: "/rules-library" })
+    await userEvent.click(await screen.findByRole("button", { name: "Add Security hardening pack" }))
+
+    const dialog = await screen.findByRole("dialog")
+    await userEvent.click(within(dialog).getByRole("combobox", { name: "Add to" }))
+    await userEvent.click(await screen.findByRole("option", { name: /^acme\/web$/ }))
+    expect(within(dialog).getByText("Inherited")).toBeInTheDocument()
+    expect(within(dialog).getByRole("checkbox", { name: /Keep secrets out of logs/ })).toBeDisabled()
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add 1 rule" }))
+    expect(await screen.findByText("Added 1 rule to acme/web")).toBeInTheDocument()
   })
 
   it("steps to the next and previous rule from the detail sheet", async () => {

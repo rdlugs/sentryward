@@ -11,11 +11,12 @@ import type { ForgeRepo } from "@/features/forge/api"
 import { SeverityBadge } from "@/features/reviews/badges"
 import { cn } from "@/lib/utils"
 import { errorText, rulesText, useAddLibraryPack, type LibraryPack } from "./api"
-import { decodeTarget, GLOBAL, targetOptions } from "./targets"
+import { decodeTarget, GLOBAL, inheritedAt, targetOptions } from "./targets"
 
 // Adds a pack's rules to one target, with a checkbox per rule to leave it
-// out. Rules the target already holds are shown but cannot be ticked; the
-// server would skip them anyway.
+// out. Rules the target already holds, or that reach it from a broader layer
+// (a global copy, or the repository's own for a folder), are shown but cannot
+// be ticked; the server would skip them anyway.
 export function AddPackDialog(props: { pack: LibraryPack | null; repos: ForgeRepo[]; onOpenChange: (open: boolean) => void }) {
   const { pack } = props
   return (
@@ -35,7 +36,13 @@ function PackForm(props: { pack: LibraryPack; repos: ForgeRepo[]; onDone: () => 
   const [error, setError] = useState<string>()
   const options = targetOptions(props.repos)
   // Target values are spelled like the server's target keys, so they compare directly.
-  const present = new Set(pack.rules.filter((rule) => rule.addedTo.some((place) => place.targetKey === target)).map((rule) => rule.id))
+  const status = new Map<string, string>()
+  for (const rule of pack.rules) {
+    const places = rule.addedTo.map((place) => place.targetKey)
+    if (places.includes(target)) status.set(rule.id, "Already added")
+    else if (inheritedAt(target, places)) status.set(rule.id, "Inherited")
+  }
+  const present = new Set(status.keys())
   const available = pack.rules.filter((rule) => !present.has(rule.id))
   const kept = available.filter((rule) => !excluded.has(rule.id)).length
 
@@ -53,7 +60,11 @@ function PackForm(props: { pack: LibraryPack; repos: ForgeRepo[]; onDone: () => 
     try {
       const result = await add.mutateAsync({ pack: pack.id, target: decodeTarget(target), exclude: [...excluded] })
       const where = options.find((option) => option.value === target)?.label ?? "the settings"
-      const skipped = result.alreadyPresent.length ? ` (${result.alreadyPresent.length} already there)` : ""
+      const notes = [
+        result.alreadyPresent.length ? `${result.alreadyPresent.length} already there` : undefined,
+        result.inherited.length ? `${result.inherited.length} inherited` : undefined,
+      ].filter(Boolean)
+      const skipped = notes.length ? ` (${notes.join(", ")})` : ""
       toast.success(`Added ${rulesText(result.added.length)} to ${where}${skipped}`)
       props.onDone()
     } catch (caught) {
@@ -66,7 +77,7 @@ function PackForm(props: { pack: LibraryPack; repos: ForgeRepo[]; onDone: () => 
       <DialogHeader>
         <DialogTitle>Add {pack.title} pack</DialogTitle>
         <DialogDescription>
-          Each rule is copied into the chosen settings. Rules those settings already have are left as they are.
+          Each rule is copied into the chosen settings. Rules those settings already have, or inherit from broader settings, are left as they are.
         </DialogDescription>
       </DialogHeader>
       <Field>
@@ -121,7 +132,7 @@ function PackForm(props: { pack: LibraryPack; repos: ForgeRepo[]; onDone: () => 
                   <span className="block truncate">{rule.title}</span>
                   <span className="block truncate font-mono text-xs text-muted-foreground">{rule.id}</span>
                 </span>
-                {already ? <Badge variant="outline">Already added</Badge> : <SeverityBadge severity={rule.severity} />}
+                {already ? <Badge variant="outline">{status.get(rule.id)}</Badge> : <SeverityBadge severity={rule.severity} />}
               </label>
             )
           })}

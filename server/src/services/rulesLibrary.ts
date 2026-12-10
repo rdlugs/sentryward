@@ -210,13 +210,19 @@ export async function addLibraryRule(workspaceId: string, userId: string, rule: 
 }
 
 // Copies a pack's rules, less those excluded, to one target. Rules whose id
-// the target already has are left as they are and reported, so adding a
-// pack twice, or after adding some of its rules, only adds what is missing.
+// the target already has, or that a broader layer under it already holds,
+// are left as they are and reported, so adding a pack twice, or after adding
+// some of its rules anywhere it would reach, only adds what is missing.
 export async function addLibraryPack(workspaceId: string, userId: string, rules: LibraryRule[], target: RuleTarget) {
   return prisma.$transaction(async (tx) => {
     const open = await openRuleTargets(tx, workspaceId);
     const result = await open.add(target, rules.map(toRule), { skipExisting: true });
     await recordAdoptions(tx, workspaceId, userId, result, rules);
-    return { targetKey: result.targetKey, added: result.added.map((rule) => rule.id), alreadyPresent: result.alreadyPresent };
+    return {
+      targetKey: result.targetKey,
+      added: result.added.map((rule) => rule.id),
+      alreadyPresent: result.alreadyPresent,
+      inherited: result.inherited,
+    };
   });
 }

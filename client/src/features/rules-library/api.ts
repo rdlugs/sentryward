@@ -173,7 +173,8 @@ export function useAddLibraryPack() {
   const invalidate = useInvalidateAfterAdd()
   return useMutation({
     mutationFn: ({ pack, target, exclude }: { pack: string; target: RuleTarget; exclude: string[] }) =>
-      api<{ targetKey: string; added: string[]; alreadyPresent: string[] }>(`/rules/library/packs/${encodeURIComponent(pack)}/add`, {
+      // `inherited`: rules skipped because a broader layer under the target already holds them.
+      api<{ targetKey: string; added: string[]; alreadyPresent: string[]; inherited: string[] }>(`/rules/library/packs/${encodeURIComponent(pack)}/add`, {
         method: "POST",
         body: JSON.stringify({ target, exclude }),
       }),
