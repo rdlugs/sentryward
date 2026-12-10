@@ -482,6 +482,16 @@ const CHOICE_INFO: Record<
       { value: "true", label: "On" },
     ],
   },
+  // Read in server/src/review/context/history.ts.
+  history: {
+    label: "Git history",
+    description:
+      "Show each pass who last changed the lines it edits and the file's recent commits, read from the base branch, so a change that undoes a recent fix can be caught. Busy files are listed as hotspots in the walkthrough. About two forge calls per changed file (at most 10 files); with Agentic context the reviewer can also call file_history and blame_lines. Commit text is treated as untrusted.",
+    options: [
+      { value: "false", label: "Off" },
+      { value: "true", label: "On" },
+    ],
+  },
   // Decided in server/src/review/publish/approve.ts.
   approval: {
     label: "Approve clean reviews",
@@ -728,6 +738,8 @@ const NUMBER_INFO: Record<NumberName, { label: string; description: string }> = 
     description: "How much of the instruction files each review pass is shown, nearest folder first. About four characters per token.",
   },
   maxSearches: { label: "Agent searches", description: "Code searches across the whole review. GitHub rate-limits search." },
+  lookbackDays: { label: "History window (days)", description: "How far back commits count toward churn and recent fixes." },
+  maxCommits: { label: "Commits per file", description: "The most commits read for each changed file." },
   maxInlineComments: {
     label: "Max inline comments",
     description:
@@ -2201,6 +2213,7 @@ export function ConfigFields(props: {
   const autoOnOff = deepChoice !== undefined && deepChoice !== "auto"
   const fileContextOff = resolvedFlag("fileContext") === false
   const agentFilesOff = resolvedChoice("agentFiles") === "false"
+  const historyOff = resolvedChoice("history") === "false"
   const severityFloorValue = resolvedText("severityFloor")
   const blockOnValue = resolvedText("blockOn")
 
@@ -2699,6 +2712,15 @@ export function ConfigFields(props: {
             {/* Callers are only followed while surrounding code is gathered. */}
             <Nested>{numberField("impactDepth", undefined, fileContextOff)}</Nested>
           </ToggleList>
+          <div className="flex flex-col gap-4">
+            {choiceField("history")}
+            <Nested>
+              <div className="grid gap-4 @md/field-group:grid-cols-2">
+                {numberField("lookbackDays", undefined, historyOff)}
+                {numberField("maxCommits", undefined, historyOff)}
+              </div>
+            </Nested>
+          </div>
           <FieldSet data-disabled={agentLimitsOff || undefined}>
             <FieldLegend variant="label">Agent limits</FieldLegend>
             <FieldDescription>Only used when Review context is Agentic.</FieldDescription>

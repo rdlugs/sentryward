@@ -1,9 +1,10 @@
 import type { Config } from "../config/schema.ts";
 import { canAnchor } from "../core/buckets.ts";
-import type { ChangedFile, ChangeSet, IssueContext, IssueRequirement, LlmUsage, RiskyArea, Walkthrough } from "../core/models.ts";
+import type { ChangedFile, ChangeSet, IssueContext, IssueRequirement, Hotspot, LlmUsage, RiskyArea, Walkthrough } from "../core/models.ts";
 import { estimateTokens } from "../context/budget.ts";
 import { renderFileDiff } from "../context/diffText.ts";
 import { riskFacts } from "../context/risk.ts";
+import { hotspotFacts } from "../context/history.ts";
 import {
   DEFAULT_HIGH_LEVEL_SUMMARY_INSTRUCTIONS,
   WALKTHROUGH_SYSTEM_PROMPT,
@@ -99,6 +100,7 @@ export async function generateWalkthrough(
   config: Config,
   issues: WalkthroughIssues = {},
   risky: RiskyArea[] = [],
+  hotspots: Hotspot[] = [],
 ): Promise<{ walkthrough: Walkthrough; usage: LlmUsage; failedUsage: LlmUsage[] }> {
   const { output: settings } = config;
   // Nothing to assess or pick from means nothing to ask for.
@@ -113,6 +115,7 @@ export async function generateWalkthrough(
     ...(linked && issues.knownGaps?.length ? { knownGaps: issues.knownGaps } : {}),
     candidateIssues: candidates,
     ...(risky.length ? { riskFacts: riskFacts(risky) } : {}),
+    ...(hotspots.length ? { historyFacts: hotspotFacts(hotspots) } : {}),
   };
   const schema = walkthroughSchemaFor({
     sequenceDiagram: extras.sequenceDiagram,

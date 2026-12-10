@@ -18,6 +18,10 @@ import {
   STATUS_CONTEXT,
   MAX_OPEN_CHANGE_PAGES,
   MAX_CODE_SEARCH_RESULTS,
+  MAX_FILE_COMMITS,
+  type BlameRange,
+  type CommitInfo,
+  type FileCommitsOptions,
   type ApprovalAction,
   type ApprovalOutcome,
   type ChangeDetails,
@@ -110,6 +114,30 @@ interface GlComparison {
   diffs?: GlDiff[];
   // Set when GitLab gave up computing the diff; the list is then incomplete.
   compare_timeout?: boolean;
+}
+
+interface GlCommit {
+  id: string;
+  title?: string;
+  message?: string;
+  author_name?: string;
+  authored_date?: string;
+  web_url?: string;
+}
+
+interface GlBlameGroup {
+  commit: GlCommit;
+  lines: string[];
+}
+
+function toCommitInfo(commit: GlCommit): CommitInfo {
+  return {
+    sha: commit.id,
+    title: (commit.title ?? commit.message ?? "").split("\n", 1)[0]!.trim(),
+    authorName: commit.author_name ?? "unknown",
+    authoredAt: commit.authored_date ?? "",
+    ...(commit.web_url ? { webUrl: commit.web_url } : {}),
+  };
 }
 
 interface GlTreeEntry {
@@ -609,6 +637,62 @@ export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
 
   // Reads the newest pipeline for the change's head commit. No pipeline, or
   // no report jobs in it, is an empty result.
+  // diff_refs.base_sha already is the merge base once GitLab has diffed the
+  // merge request, but a caller holding only branch tips needs the lookup.
+  async mergeBase(project: string, base: string, head: string, cache?: ForgeCache): Promise<string | null> {
+    return cached(cache, cacheKey("gitlab-merge-base", this.host, project, base, head), async () => {
+      try {
+        const commit = await this.http.json<{ id: string }>(
+          `${this.project(project)}/repository/merge_base?refs[]=${encodeURIComponent(base)}&refs[]=${encodeURIComponent(head)}`,
+        );
+        return commit.id || null;
+      } catch (err) {
+        if (isNotFound(err) || (err instanceof ForgeError && err.status === 400)) return null;
+        throw err;
+      }
+    });
+  }
+
+  async fileCommits(project: string, path: string, ref: string, options: FileCommitsOptions): Promise<CommitInfo[]> {
+    const perPage = Math.max(1, Math.min(options.limit, MAX_FILE_COMMITS));
+    const since = options.since ? `&since=${encodeURIComponent(options.since)}` : "";
+    let commits: GlCommit[];
+    try {
+      commits = await this.http.json<GlCommit[]>(
+        `${this.project(project)}/repository/commits?ref_name=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}&per_page=${perPage}${since}`,
+      );
+    } catch (err) {
+      if (isNotFound(err)) return [];
+      throw err;
+    }
+    return commits.slice(0, perPage).map(toCommitInfo);
+  }
+
+  // GitLab groups consecutive lines of one commit and numbers nothing: each
+  // group starts where the previous one ended, from range[start].
+  async blameLines(project: string, path: string, ref: string, start: number, end: number): Promise<BlameRange[]> {
+    if (end < start) return [];
+    let groups: GlBlameGroup[];
+    try {
+      groups = await this.http.json<GlBlameGroup[]>(
+        `${this.project(project)}/repository/files/${encodeURIComponent(path)}/blame?ref=${encodeURIComponent(ref)}&range[start]=${start}&range[end]=${end}`,
+      );
+    } catch (err) {
+      if (isNotFound(err)) return [];
+      throw err;
+    }
+    const ranges: BlameRange[] = [];
+    let line = start;
+    for (const group of groups) {
+      if (!group.lines.length) continue;
+      const last = Math.min(line + group.lines.length - 1, end);
+      ranges.push({ start: line, end: last, commit: toCommitInfo(group.commit) });
+      line += group.lines.length;
+      if (line > end) break;
+    }
+    return ranges;
+  }
+
   async getToolAnnotations(ref: ForgeRef): Promise<ToolResults> {
     const pipelines = await this.http.json<GlPipeline[]>(`${this.mergeRequest(ref)}/pipelines?per_page=20`);
     const pipeline = pipelines.find((candidate) => candidate.sha === ref.headSha);

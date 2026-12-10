@@ -128,6 +128,7 @@ export interface ConfigOverride {
     agent?: { maxSteps?: number; maxToolTokens?: number; maxSearches?: number }
     deep?: { enabled?: DeepEnabled; autoOn?: RiskKind[]; specialists?: string[]; passes?: DeepPasses; scope?: DeepScope }
     agentFiles?: { enabled?: boolean; maxChars?: number }
+    history?: { enabled?: boolean; lookbackDays?: number; maxCommits?: number }
     linkedRepositories?: LinkedRepository[]
   }
   output?: {
@@ -237,6 +238,7 @@ export interface EffectiveConfig {
     agent: { maxSteps: number; maxToolTokens: number; maxSearches: number }
     deep: { enabled: DeepEnabled; autoOn: RiskKind[]; specialists: string[]; passes: DeepPasses; scope: DeepScope }
     agentFiles: { enabled: boolean; maxChars: number }
+    history: { enabled: boolean; lookbackDays: number; maxCommits: number }
     linkedRepositories: LinkedRepository[]
   }
   output: {

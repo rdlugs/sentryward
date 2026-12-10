@@ -2,7 +2,9 @@ import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { estimateTokens } from "../context/budget.ts";
 import { MAX_CONTEXT_FILE_CHARS, fileLines, mergeRanges, renderContext, type LineRange } from "../context/fileContext.ts";
-import type { ContextSource, DirListing } from "../context/gather.ts";
+import { historySource, type ContextSource, type DirListing } from "../context/gather.ts";
+import { commitKind } from "../context/history.ts";
+import type { CommitInfo } from "../forge/types.ts";
 import { linkedLabel, type LinkedSource } from "../context/linked.ts";
 import { neutralizePassTags } from "../llm/prompt.ts";
 
@@ -30,10 +32,17 @@ import { neutralizePassTags } from "../llm/prompt.ts";
 // chosen from an enum of the configured links (the model cannot name any
 // other), paths relative with no "..", results wrapped and capped by the same
 // per-pass token budget and the same shared search budget.
+//
+// The history tools (review.history) read commits and blame at the change's
+// base revision, never the head: commit titles and author names are text
+// anyone with push access wrote, so they are wrapped and capped the same way.
 
 export const MAX_READ_LINES = 400;
 export const MAX_SEARCH_PATHS = 10;
 export const MAX_DIR_ENTRIES = 50;
+export const MAX_HISTORY_COMMITS = 20;
+export const MAX_BLAME_TOOL_LINES = 200;
+const MAX_COMMIT_TITLE = 120;
 
 export const BUDGET_SPENT = "Tool budget for this pass is spent. Call report_findings now with what you have.";
 
@@ -108,8 +117,15 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function commitLine(commit: CommitInfo): string {
+  const title = commit.title.replace(/\s+/g, " ").trim().slice(0, MAX_COMMIT_TITLE);
+  const kind = commitKind(commit.title);
+  return `${commit.sha.slice(0, 7)} ${commit.authoredAt.slice(0, 10)} ${commit.authorName.slice(0, 60)}: ${title}${kind ? ` [${kind}]` : ""}`;
+}
+
 export function agentTools(input: AgentToolsInput) {
   const listDir = input.source.listDir?.bind(input.source);
+  const history = historySource(input.source);
   const reads: ReadRecord[] = [];
   let used = 0;
   // A result that would cross the pass's budget is not returned at all, so
@@ -235,8 +251,63 @@ export function agentTools(input: AgentToolsInput) {
         },
       }),
     }),
+    ...(history && historyTools(history)),
     ...(linkedNames.length > 0 && linkedTools()),
   } satisfies ToolSet;
+
+  // Offered only when the source reads history (review.history on).
+  function historyTools(source: NonNullable<typeof history>) {
+    return {
+      file_history: tool({
+        description:
+          `List the newest commits that changed a file before this change (at the base revision), with date, author and title; ` +
+          `fix and revert commits are tagged. At most ${MAX_HISTORY_COMMITS}; path is relative to the repository root ` +
+          `(use the old path of a renamed file).`,
+        inputSchema: z.object({ path: z.string(), limit: z.number().int().min(1).max(MAX_HISTORY_COMMITS).optional() }),
+        execute: async ({ path: requested, limit }) => {
+          if (used >= input.maxToolTokens) return BUDGET_SPENT;
+          const path = safePath(requested);
+          if (!path) return REFUSED_PATH;
+          let commits: CommitInfo[];
+          try {
+            commits = await source.fileHistory(path, { limit: limit ?? 10 });
+          } catch (err) {
+            return untrusted(`Could not read the history of ${path}: ${errorText(err)}`);
+          }
+          const listed = commits.slice(0, limit ?? 10).map(commitLine);
+          return spend(untrusted(`Commits that changed ${path}, newest first:\n${listed.join("\n") || "(none)"}`));
+        },
+      }),
+      blame_lines: tool({
+        description:
+          `Show which commit last changed each range of lines of a file before this change (at the base revision). ` +
+          `Line numbers are the old file's, as the "-" side of a hunk header gives them, not the new-file numbers of the diff. ` +
+          `At most ${MAX_BLAME_TOOL_LINES} lines per call.`,
+        inputSchema: z.object({
+          path: z.string(),
+          startLine: z.number().int().min(1),
+          endLine: z.number().int().min(1),
+        }),
+        execute: async ({ path: requested, startLine, endLine }) => {
+          if (used >= input.maxToolTokens) return BUDGET_SPENT;
+          const path = safePath(requested);
+          if (!path) return REFUSED_PATH;
+          if (endLine < startLine) return "endLine must not be before startLine.";
+          const end = Math.min(endLine, startLine + MAX_BLAME_TOOL_LINES - 1);
+          let ranges;
+          try {
+            ranges = await source.blame(path, startLine, end);
+          } catch (err) {
+            return untrusted(`Could not blame ${path}: ${errorText(err)}`);
+          }
+          if (!ranges.length) return `${path} has no lines ${startLine}-${end} at the base revision.`;
+          const listed = ranges.map((range) => `lines ${range.start}-${range.end}: ${commitLine(range.commit)}`);
+          const more = end < endLine ? `\n(capped at line ${end}; call again with startLine ${end + 1})` : "";
+          return spend(untrusted(`Blame of ${path} before this change:\n${listed.join("\n")}${more}`));
+        },
+      }),
+    };
+  }
 
   // Tools over the linked repositories, offered only when the review has any.
   // The enum is the scoping: a name outside it fails input validation before

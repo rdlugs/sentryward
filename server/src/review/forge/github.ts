@@ -13,6 +13,10 @@ import {
   MAX_OPEN_CHANGE_PAGES,
   MAX_CODE_SEARCH_RESULTS,
   MAX_COMPARE_FILES,
+  MAX_FILE_COMMITS,
+  type BlameRange,
+  type CommitInfo,
+  type FileCommitsOptions,
   type ApprovalAction,
   type ApprovalOutcome,
   type ChangeDetails,
@@ -110,6 +114,7 @@ interface GhFile {
 interface GhComparison {
   status: "ahead" | "behind" | "diverged" | "identical";
   files?: GhFile[];
+  merge_base_commit?: { sha: string };
 }
 
 interface GhContentEntry {
@@ -264,6 +269,43 @@ const REVIEW_THREADS = `query($owner: String!, $name: String!, $number: Int!, $a
 
 const RESOLVE_THREAD = `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }`;
 const UNRESOLVE_THREAD = `mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { thread { id } } }`;
+
+const BLAME = `query($owner: String!, $name: String!, $ref: String!, $path: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $ref) {
+      ... on Commit {
+        blame(path: $path) {
+          ranges { startingLine endingLine commit { oid messageHeadline authoredDate url author { name } } }
+        }
+      }
+    }
+  }
+}`;
+
+interface GhBlame {
+  repository: {
+    object: {
+      blame?: {
+        ranges: {
+          startingLine: number;
+          endingLine: number;
+          commit: { oid: string; messageHeadline: string; authoredDate: string; url?: string; author: { name: string | null } | null };
+        }[];
+      };
+    } | null;
+  } | null;
+}
+
+interface GhCommit {
+  sha: string;
+  html_url?: string;
+  commit: { message: string; author: { name?: string; date?: string } | null };
+  author: GhUser | null;
+}
+
+function firstLine(message: string): string {
+  return message.split("\n", 1)[0]!.trim();
+}
 
 // REST names an app "<slug>[bot]", GraphQL just "<slug>".
 function botless(login: string): string {
@@ -583,6 +625,23 @@ export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
     });
   }
 
+  // A pull request's base.sha is the target branch's tip, which moves on
+  // after the branch point; its diff starts from the merge base. per_page=1
+  // keeps the commit list short (the files still come along).
+  async mergeBase(project: string, base: string, head: string, cache?: ForgeCache): Promise<string | null> {
+    return cached(cache, cacheKey("github-merge-base", this.host, project, base, head), async () => {
+      try {
+        const comparison = await this.http.json<GhComparison>(
+          `${repoApiPath(project)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`,
+        );
+        return comparison.merge_base_commit?.sha ?? null;
+      } catch (err) {
+        if (isNotFound(err) || (err instanceof ForgeError && err.status === 422)) return null;
+        throw err;
+      }
+    });
+  }
+
   // The three-dot compare diffs `head` against its merge base with `base`, as
   // the PR's own files view does. A sha the forge no longer has (a force push
   // that was garbage collected) is null; 422 is GitHub's "No common ancestor".
@@ -603,6 +662,57 @@ export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
   // Check runs need the Checks (read) permission; without it GitHub answers
   // 403 (or 404 for a token), which the caller reports as a warning. Only
   // finished runs are read: a running one may not have annotated yet.
+  async fileCommits(project: string, path: string, ref: string, options: FileCommitsOptions): Promise<CommitInfo[]> {
+    const perPage = Math.max(1, Math.min(options.limit, MAX_FILE_COMMITS));
+    const since = options.since ? `&since=${encodeURIComponent(options.since)}` : "";
+    let commits: GhCommit[];
+    try {
+      commits = await this.http.json<GhCommit[]>(
+        `${repoApiPath(project)}/commits?sha=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}&per_page=${perPage}${since}`,
+      );
+    } catch (err) {
+      // An unknown sha is 422, an unknown repository 404; a path the
+      // repository never had is an empty list already.
+      if (isNotFound(err) || (err instanceof ForgeError && err.status === 422)) return [];
+      throw err;
+    }
+    return commits.slice(0, perPage).map((commit) => ({
+      sha: commit.sha,
+      title: firstLine(commit.commit.message),
+      authorName: commit.commit.author?.name ?? commit.author?.login ?? "unknown",
+      authoredAt: commit.commit.author?.date ?? "",
+      ...(commit.html_url ? { webUrl: commit.html_url } : {}),
+    }));
+  }
+
+  // GitHub serves blame only through GraphQL, for the whole file: the ranges
+  // are clipped to the window here.
+  async blameLines(project: string, path: string, ref: string, start: number, end: number): Promise<BlameRange[]> {
+    const [owner, name] = project.split("/");
+    let data: GhBlame;
+    try {
+      data = await this.graphql<GhBlame>(BLAME, { owner, name, ref, path });
+    } catch (err) {
+      // A path missing at that commit is a GraphQL error, not a 404.
+      if (err instanceof ForgeError && /could not resolve|not found/i.test(err.message)) return [];
+      throw err;
+    }
+    const ranges = data.repository?.object?.blame?.ranges ?? [];
+    return ranges
+      .filter((range) => range.endingLine >= start && range.startingLine <= end)
+      .map((range) => ({
+        start: Math.max(range.startingLine, start),
+        end: Math.min(range.endingLine, end),
+        commit: {
+          sha: range.commit.oid,
+          title: range.commit.messageHeadline,
+          authorName: range.commit.author?.name ?? "unknown",
+          authoredAt: range.commit.authoredDate,
+          ...(range.commit.url ? { webUrl: range.commit.url } : {}),
+        },
+      }));
+  }
+
   async getToolAnnotations(ref: ForgeRef): Promise<ToolResults> {
     const repoPath = repoApiPath(ref.project);
     const runs = await this.http.paginate<GhCheckRun>(

@@ -26,7 +26,17 @@ export interface ContextBlock {
 // Callers more than one hop from the change go last among its own code: they
 // explain impact but are the furthest from the lines under review. Linked
 // repositories rank with them: configured on purpose, but outside the change.
-export const CONTEXT_PRIORITY = { scope: 0, imports: 1, definition: 2, callers: 3, indirectCallers: 4, linked: 4 } as const;
+// Git history (history.ts) is a few lines per file and says why the code is
+// as it is, so it goes after direct callers but before anything further out.
+export const CONTEXT_PRIORITY = {
+  scope: 0,
+  imports: 1,
+  definition: 2,
+  callers: 3,
+  history: 3.5,
+  indirectCallers: 4,
+  linked: 4,
+} as const;
 
 // Generated or vendored files this large say little per token.
 export const MAX_CONTEXT_FILE_CHARS = 400_000;

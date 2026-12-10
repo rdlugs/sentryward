@@ -20,7 +20,8 @@ import {
 import { limiter } from "./core/mapLimit.ts";
 import { contextTokenBudget, estimateTokens, diffTokenBudget } from "./context/budget.ts";
 import { planChunks, type Chunk } from "./context/chunk.ts";
-import { gatherContext, type ContextSource, type ReachedCaller } from "./context/gather.ts";
+import { gatherContext, historySource, type ContextSource, type ReachedCaller } from "./context/gather.ts";
+import { gatherHistory, type GatheredHistory } from "./context/history.ts";
 import { diffAreas, floorBlastRadius, MAX_RISKY_AREAS, riskyAreas, withReach } from "./context/risk.ts";
 import { classifyFiles } from "./context/ignore.ts";
 import { agentFilesChars, type AgentFile } from "./context/agentFiles.ts";
@@ -216,6 +217,28 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   // ready before planning; the walkthrough weighs it and callers traced
   // below are added after.
   const diffRisks = riskyAreas(reviewable);
+  // Git history of the reviewed files (review.history), read at the base
+  // revision. Started now because the walkthrough weighs its hotspots and the
+  // passes show it as context; neither waits on the other's model calls.
+  const historyFrom = config.review.history.enabled ? historySource(deps.context) : undefined;
+  const historyNow = deps.now?.() ?? new Date();
+  const historyTask: Promise<GatheredHistory | undefined> =
+    historyFrom && reviewable.length
+      ? gatherHistory({
+          files: reviewable,
+          source: historyFrom,
+          lookbackDays: config.review.history.lookbackDays,
+          maxCommits: config.review.history.maxCommits,
+          call: limiter(deps.concurrency ?? 3),
+          now: historyNow,
+          // Hotspots describe the whole change, but HISTORY blocks reach only
+          // the files this run's passes review, so those win the file cap.
+          ...(increment ? { prefer: increment.paths } : {}),
+        }).catch((err: unknown) => {
+          warnings.push(`Git history could not be read, the change was reviewed without it: ${errorMessage(err)}`);
+          return undefined;
+        })
+      : Promise.resolve(undefined);
   // An auto deep review decides on what this run's passes actually see, so a
   // file left out for size cannot buy seven specialist passes over the docs
   // that were planned, and an incremental push touching only docs is not
@@ -282,7 +305,10 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   const wantsWalkthrough = config.output.walkthrough && reviewable.length > 0;
   let walkthroughSettled = !wantsWalkthrough;
   const walkthroughTask: Promise<Walkthrough | undefined> = wantsWalkthrough
-    ? generateWalkthrough(deps.generate, changeSet, reviewable, config, input.issues, diffRisks)
+    ? historyTask
+        .then((history) =>
+          generateWalkthrough(deps.generate, changeSet, reviewable, config, input.issues, diffRisks, history?.hotspots),
+        )
         .then(
           ({ walkthrough, usage: callUsage, failedUsage: failed }) => {
             usage.push(...failed, callUsage);
@@ -310,6 +336,8 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   // can never cost the diff a hunk.
   let chunks: Chunk[] = plan.chunks;
   let reach: ReachedCaller[] = [];
+  const history = await historyTask;
+  if (history) warnings.push(...history.warnings);
   if (config.review.fileContext && deps.context && chunks.length > 0) {
     report({ stage: "context" });
     try {
@@ -321,6 +349,9 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
         concurrency: deps.concurrency ?? 3,
         depth: config.review.impactDepth,
         ...(linked.length ? { linked } : {}),
+        ...(history?.files.size
+          ? { history: { files: history.files, lookbackDays: config.review.history.lookbackDays, now: historyNow } }
+          : {}),
       });
       chunks = chunks.map((chunk, index) => ({ ...chunk, context: gathered.contexts[index] ?? "" }));
       staticLinkedReads = gathered.linkedReads;
@@ -574,6 +605,9 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
           blastRadius: floorBlastRadius(generated.blastRadius, risks),
         }
       : {}),
+    // Part of the blast radius like the risky areas, so the same setting
+    // keeps them out; they never move its floor.
+    ...(history?.hotspots.length && config.output.walkthroughBlastRadius !== false ? { hotspots: history.hotspots } : {}),
   };
 
   // Files only count as reviewed if a pass that included them succeeded and
@@ -725,6 +759,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   else if (omissions.some((omission) => INCOMPLETE.has(omission.reason))) status = "partial";
 
   const blockOn = config.review.blockOn;
+  const historyFiles = history ? scoped.map((file) => file.path).filter((path) => history.files.has(path)) : [];
   return {
     schemaVersion: RESULT_SCHEMA_VERSION,
     status,
@@ -743,6 +778,9 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
     ...(walkthrough ? { walkthrough } : {}),
     ...(input.focus ? { focus: input.focus } : {}),
     ...(input.agentFiles?.length ? { agentFiles: input.agentFiles.map((file) => file.path) } : {}),
+    // Only files this run's passes reviewed: an incremental review also reads
+    // the rest of the change for hotspots, but never shows a pass their history.
+    ...(historyFiles.length ? { historyFiles } : {}),
     ...(linkedContext.length ? { linkedContext } : {}),
     ...(skippedPasses.length ? { skippedPasses } : {}),
     ...(deep.auto ? { deepAuto: { ran: deep.run, matched: deep.auto.matched.slice(0, MAX_RISKY_AREAS) } } : {}),

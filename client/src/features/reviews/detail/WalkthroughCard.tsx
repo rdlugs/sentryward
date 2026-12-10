@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react"
-import { BookOpen, ChevronRight, CircleCheck, CircleDashed, CircleHelp, CircleX, FileCode, ShieldAlert, type LucideIcon } from "lucide-react"
+import { BookOpen, ChevronRight, CircleCheck, CircleDashed, CircleHelp, CircleX, FileCode, Flame, ShieldAlert, type LucideIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -147,7 +147,7 @@ export function WalkthroughCard({
   expansion: OverviewExpansion
 }) {
   const fileStats = useMemo(() => new Map(files.map((file) => [file.path, file])), [files])
-  const { fileSummaries, labels, linkedIssues, relatedIssues, riskyAreas } = walkthrough
+  const { fileSummaries, labels, linkedIssues, relatedIssues, riskyAreas, hotspots } = walkthrough
 
   return (
     <Card>
@@ -188,6 +188,24 @@ export function WalkthroughCard({
                     {area.reason}
                     {area.via && <span className="font-mono text-xs"> ({area.via})</span>}
                   </p>
+                </li>
+              ))}
+            </ul>
+          </WalkthroughSection>
+        )}
+        {hotspots && hotspots.length > 0 && (
+          <WalkthroughSection title="History hotspots" count={hotspots.length} expansion={expansion}>
+            <ul className="flex flex-col gap-2">
+              {hotspots.map((spot) => (
+                <li key={spot.path} className="flex flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Flame
+                      className={cn("size-4 shrink-0", spot.editsFix ? "text-destructive" : "text-muted-foreground")}
+                      aria-hidden
+                    />
+                    <span className="font-mono text-xs break-all">{spot.path}</span>
+                  </div>
+                  <p className="pl-6 text-muted-foreground">{spot.reason}</p>
                 </li>
               ))}
             </ul>

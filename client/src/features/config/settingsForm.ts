@@ -67,6 +67,7 @@ export const CHOICES = [
   { name: "deepPasses", key: "passes", section: "review.deep" },
   { name: "deepScope", key: "scope", section: "review.deep" },
   { name: "agentFiles", key: "enabled", section: "review.agentFiles", boolean: true },
+  { name: "history", key: "enabled", section: "review.history", boolean: true },
   { name: "approval", key: "enabled", section: "output.approval", boolean: true },
   { name: "approvalWhen", key: "when", section: "output.approval" },
   { name: "approvalRequestChanges", key: "requestChanges", section: "output.approval", boolean: true },
@@ -130,12 +131,14 @@ export type NumberName =
   | "maxSearches"
   | "maxInlineComments"
   | "maxChars"
+  | "lookbackDays"
+  | "maxCommits"
   | "pauseAfterPushes"
   | "pauseWindowMinutes"
 
 export interface NumberSpec {
   name: NumberName
-  section: "llm" | "review" | "review.agent" | "review.agentFiles" | "output" | "triggers"
+  section: "llm" | "review" | "review.agent" | "review.agentFiles" | "review.history" | "output" | "triggers"
   min: number
   max?: number
   step: number
@@ -166,6 +169,8 @@ export const NUMBERS: NumberSpec[] = [
   { name: "pauseAfterPushes", section: "triggers", min: 2, max: 50, step: 1, integer: true },
   { name: "pauseWindowMinutes", section: "triggers", min: 1, max: 1440, step: 1, integer: true },
   { name: "maxChars", section: "review.agentFiles", min: 1000, max: 32000, step: 1000, integer: true },
+  { name: "lookbackDays", section: "review.history", min: 7, max: 365, step: 1, integer: true },
+  { name: "maxCommits", section: "review.history", min: 5, max: 100, step: 5, integer: true },
 ]
 
 // Router ids such as "openai/cx/gpt-5.6-sol(medium)" keep slashes and
@@ -810,6 +815,7 @@ export function baseConfig(schema: ConfigSchema, profile: string = schema.defaul
       agent: { ...defaults.review.agent, ...preset.review?.agent },
       deep: { ...defaults.review.deep, ...preset.review?.deep },
       agentFiles: { ...defaults.review.agentFiles, ...preset.review?.agentFiles },
+      history: { ...defaults.review.history, ...preset.review?.history },
     },
     output: { ...defaults.output, ...preset.output, approval: { ...defaults.output.approval, ...preset.output?.approval } },
     triggers: { ...defaults.triggers, ...preset.triggers },

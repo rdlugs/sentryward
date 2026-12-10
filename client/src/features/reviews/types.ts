@@ -28,6 +28,18 @@ export interface RiskyArea {
   removesCheck?: boolean
 }
 
+// A changed file whose git history is worth a look (review.history): busy in
+// the lookback window, or the change edits lines a recent fix or revert wrote.
+export interface Hotspot {
+  path: string
+  commits: number
+  authors: number
+  fixes: number
+  reverts: number
+  editsFix?: boolean
+  reason: string
+}
+
 export interface IssueRef {
   ref: string
   title: string
@@ -207,6 +219,7 @@ export interface ReviewResult {
     linkedIssues?: (IssueRef & { assessment: IssueAssessment; note: string; requirements?: IssueRequirement[] })[]
     relatedIssues?: (IssueRef & { reason: string })[]
     riskyAreas?: RiskyArea[]
+    hotspots?: Hotspot[]
   }
   // Set when deep review was on auto: whether it ran, and the selected risky
   // areas considered by the decision. `matched` can be non-empty with
@@ -218,6 +231,8 @@ export interface ReviewResult {
   // Coding-agent instruction files the review passes were shown as guidance
   // (review.agentFiles), as repository paths.
   agentFiles?: string[]
+  // Changed files whose git history the review read (review.history).
+  historyFiles?: string[]
   // Linked repositories the review actually read, with the commit and files.
   linkedContext?: { repo: string; ref: string; sha: string; files: string[] }[]
   // Set when only the files changed since an earlier completed review were
