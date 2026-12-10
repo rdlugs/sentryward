@@ -231,6 +231,9 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
           maxCommits: config.review.history.maxCommits,
           call: limiter(deps.concurrency ?? 3),
           now: historyNow,
+          // Hotspots describe the whole change, but HISTORY blocks reach only
+          // the files this run's passes review, so those win the file cap.
+          ...(increment ? { prefer: increment.paths } : {}),
         }).catch((err: unknown) => {
           warnings.push(`Git history could not be read, the change was reviewed without it: ${errorMessage(err)}`);
           return undefined;
@@ -756,6 +759,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   else if (omissions.some((omission) => INCOMPLETE.has(omission.reason))) status = "partial";
 
   const blockOn = config.review.blockOn;
+  const historyFiles = history ? scoped.map((file) => file.path).filter((path) => history.files.has(path)) : [];
   return {
     schemaVersion: RESULT_SCHEMA_VERSION,
     status,
@@ -774,7 +778,9 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
     ...(walkthrough ? { walkthrough } : {}),
     ...(input.focus ? { focus: input.focus } : {}),
     ...(input.agentFiles?.length ? { agentFiles: input.agentFiles.map((file) => file.path) } : {}),
-    ...(history?.files.size ? { historyFiles: [...history.files.keys()] } : {}),
+    // Only files this run's passes reviewed: an incremental review also reads
+    // the rest of the change for hotspots, but never shows a pass their history.
+    ...(historyFiles.length ? { historyFiles } : {}),
     ...(linkedContext.length ? { linkedContext } : {}),
     ...(skippedPasses.length ? { skippedPasses } : {}),
     ...(deep.auto ? { deepAuto: { ran: deep.run, matched: deep.auto.matched.slice(0, MAX_RISKY_AREAS) } } : {}),

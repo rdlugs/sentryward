@@ -22,8 +22,11 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   weighed in its blast radius, without becoming risky areas, so they never
   start an auto deep review or hold back an approval. Agentic passes get
   `file_history` and `blame_lines` tools. Commit text is wrapped as untrusted.
-  At most 10 files and two forge calls each, cached per commit; the review
-  result records `historyFiles`, shown in the review page's sidebar. The forge
+  At most 10 files (an incremental review reads the files it reviews again
+  first) and two forge calls each, cached per commit; the review result
+  records `historyFiles`, the files whose history a pass was shown, in the
+  review page's sidebar. Reviews stored before the setting existed still
+  allow an incremental review on the next push. The forge
   adapters gain `fileCommits`, `blameLines` and `mergeBase`.
 
 ## [0.6.0] - 2026-12-10

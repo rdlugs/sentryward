@@ -1900,7 +1900,8 @@ review:
 - **Agentic passes** also get `file_history` and `blame_lines` (see
   [Thinking and agentic context](#thinking-and-agentic-context)).
 - **Cost:** at most 10 changed files (tests, binaries and new files skipped,
-  the most changed first), two forge calls each (the commit list and blame;
+  the most changed first, and on an incremental review the files it reviews
+  again before the rest), two forge calls each (the commit list and blame;
   GitHub blames through GraphQL), plus one merge-base lookup on GitHub, all
   cached per commit. No code search, so it never spends the search budget.
   HISTORY blocks need `review.file_context`, and fit into the context budget

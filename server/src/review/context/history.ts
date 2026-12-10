@@ -84,6 +84,9 @@ export interface HistoryInput {
   // Shares the review's forge call limit (gather.ts).
   call: <T>(fn: () => Promise<T>) => Promise<T>;
   now?: Date;
+  // Paths read first when the file cap bites: an incremental review's
+  // re-reviewed files, the only ones whose passes show a HISTORY block.
+  prefer?: ReadonlySet<string>;
 }
 
 // Old-file lines a hunk edits: every removed line, and for a pure insertion
@@ -154,10 +157,13 @@ function blameHunks(file: ChangedFile, ranges: BlameRange[]): HunkBlame[] {
 
 export async function gatherHistory(input: HistoryInput): Promise<GatheredHistory> {
   const now = (input.now ?? new Date()).getTime();
-  const since = now - input.lookbackDays * DAY_MS;
+  // Rounded down to the day, so the window (part of the forge cache key) stays
+  // the same across runs on one sha instead of moving every millisecond.
+  const since = Math.floor((now - input.lookbackDays * DAY_MS) / DAY_MS) * DAY_MS;
+  const preferred = (file: ChangedFile) => Number(!!input.prefer?.has(file.path));
   const files = input.files
     .filter(eligible)
-    .sort((a, b) => changedLineCount(b) - changedLineCount(a))
+    .sort((a, b) => preferred(b) - preferred(a) || changedLineCount(b) - changedLineCount(a))
     .slice(0, MAX_HISTORY_FILES);
   const failed: string[] = [];
   let firstError: string | undefined;

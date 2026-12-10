@@ -103,7 +103,7 @@ describe("gatherHistory", () => {
     const { source, calls } = historySource();
     const history = await gatherHistory({ files: files(), source, lookbackDays: 90, maxCommits: 30, call, now: NOW });
 
-    expect(calls).toEqual([`history:src/app.ts:30:2026-09-11T12:00:00.000Z`, "blame:src/app.ts:8-8"]);
+    expect(calls).toEqual([`history:src/app.ts:30:2026-09-11T00:00:00.000Z`, "blame:src/app.ts:8-8"]);
     const file = history.files.get("src/app.ts")!;
     expect(file).toMatchObject({ authors: 2, fixes: 1, reverts: 0, capped: false });
     expect(file.hunks).toEqual([{ newStart: 7, commits: [{ commit: FIX, lines: 1 }] }]);
@@ -157,6 +157,36 @@ describe("gatherHistory", () => {
     expect(calls.some((entry) => entry.includes("src/new.ts") || entry.includes("app.test.ts"))).toBe(false);
     expect(calls).toContain("blame:src/old.ts:8-8");
     expect(history.files.get("src/moved.ts")?.basePath).toBe("src/old.ts");
+  });
+
+  it("reads the files an incremental review re-reviews first when the cap bites", async () => {
+    const { source, calls } = historySource();
+    const big = PATCH.replace("@@ -7,3 +7,3 @@", "@@ -7,4 +7,4 @@") + "\n-  extra();\n+  extra(b);";
+    const many = Array.from({ length: MAX_HISTORY_FILES + 1 }, (_, i) => ({ path: `src/big${i}.ts`, changeType: "modified" as const, patch: big }));
+    const changed = makeChangeSet([{ path: "src/small.ts", changeType: "modified", patch: PATCH }, ...many]).files;
+
+    const history = await gatherHistory({
+      files: changed,
+      source,
+      lookbackDays: 90,
+      maxCommits: 30,
+      call,
+      now: NOW,
+      prefer: new Set(["src/small.ts"]),
+    });
+
+    expect(history.files.size).toBe(MAX_HISTORY_FILES);
+    expect(history.files.has("src/small.ts")).toBe(true);
+    expect(calls.some((entry) => entry.startsWith(`history:src/big${MAX_HISTORY_FILES - 1}.ts`))).toBe(false);
+  });
+
+  it("keeps the window fixed for a day so the forge cache hits across runs", async () => {
+    const first = historySource();
+    const later = historySource();
+    await gatherHistory({ files: files(), source: first.source, lookbackDays: 90, maxCommits: 30, call, now: NOW });
+    await gatherHistory({ files: files(), source: later.source, lookbackDays: 90, maxCommits: 30, call, now: new Date(NOW.getTime() + 3_600_000) });
+
+    expect(later.calls[0]).toBe(first.calls[0]);
   });
 
   it("turns a failed read into one warning instead of throwing", async () => {
@@ -233,6 +263,25 @@ describe("runReview with review.history", () => {
     expect(request.system).toContain("HISTORY blocks, when present");
     expect(result.historyFiles).toEqual(["src/app.ts"]);
     expect(result.warnings).toEqual([]);
+  });
+
+  it("records only the files an incremental review's passes saw", async () => {
+    const { source } = historySource();
+    const { generate } = fakeModel({ code_review: { findings: [] }, walkthrough: WALKTHROUGH });
+    const twoFiles = makeChangeSet([
+      { path: "src/app.ts", changeType: "modified", patch: PATCH },
+      { path: "src/other.ts", changeType: "modified", patch: PATCH },
+    ]);
+    const increment = { fromSha: "a", toSha: "head", paths: new Set(["src/app.ts"]), carried: [] };
+
+    const result = await runReview(
+      { changeSet: twoFiles, config: config({ output: { walkthrough: true } }), increment },
+      { generate, now: () => NOW, context: contextWith(source) },
+    );
+
+    expect(result.historyFiles).toEqual(["src/app.ts"]);
+    // The walkthrough still describes the whole change.
+    expect(result.walkthrough?.hotspots?.map((spot) => spot.path).sort()).toEqual(["src/app.ts", "src/other.ts"]);
   });
 
   it("reads no history and keeps the prompt when review.history is off", async () => {
