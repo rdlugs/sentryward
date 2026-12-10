@@ -110,6 +110,23 @@ describe("instance settings", () => {
     expect(res.status).toBe(400);
     expect(Object.keys(res.body.errors)).toEqual(expect.arrayContaining(["allowedHosts", "retentionDays"]));
   });
+
+  it("rejects host patterns with out-of-range ports, bad labels, or a wildcard over a bare TLD", async () => {
+    const res = await request(app)
+      .put("/api/admin/settings")
+      .set("Cookie", admin.cookie)
+      .send({ ...OPEN, allowedHosts: ["llm.internal:99999", "-x-.internal", "*.com"], auditRetentionDays: null });
+
+    expect(res.status, "invalid allowedHosts patterns were accepted").toBe(400);
+    expect(res.body.errors.allowedHosts).toBeDefined();
+
+    const ok = await request(app)
+      .put("/api/admin/settings")
+      .set("Cookie", admin.cookie)
+      .send({ ...OPEN, allowedHosts: ["*.example.com", "10.0.0.5:11434", "[::1]:11434"], auditRetentionDays: null });
+
+    expect(ok.status).toBe(200);
+  });
 });
 
 describe("workspace privacy", () => {
