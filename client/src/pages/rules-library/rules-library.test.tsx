@@ -10,6 +10,7 @@ const secrets: LibraryRuleSummary = {
   id: "no-secrets-in-logs",
   version: 1,
   title: "Keep secrets out of logs",
+  why: "Logs are copied to many systems.",
   severity: "critical",
   category: "security",
   languages: [],
@@ -23,6 +24,7 @@ const bareExcept: LibraryRuleSummary = {
   id: "python-no-bare-except",
   version: 1,
   title: "No bare except",
+  why: "A bare except swallows every error.",
   severity: "major",
   category: "reliability",
   languages: ["python"],
@@ -34,7 +36,6 @@ const bareExcept: LibraryRuleSummary = {
 
 const secretsDetail: LibraryRuleDetail = {
   ...secrets,
-  why: "Logs are copied to many systems.",
   instructions: "Do not log secrets.",
   paths: [],
   pattern: null,
@@ -140,7 +141,8 @@ describe("Rules library page", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Keep secrets out of logs" }))
 
     const sheet = await screen.findByRole("dialog")
-    expect(await within(sheet).findByText("Logs are copied to many systems.")).toBeInTheDocument()
+    expect(await within(sheet).findByText("Do not log secrets.")).toBeInTheDocument()
+    expect(within(sheet).getByText("Logs are copied to many systems.")).toBeInTheDocument()
     expect(within(sheet).getByText('logger.info("login", { email, password })')).toBeInTheDocument()
 
     await userEvent.click(within(sheet).getByRole("button", { name: "Add to my rules" }))
@@ -170,7 +172,7 @@ describe("Rules library page", () => {
     renderWithProviders(<App />, { route: "/rules-library" })
     await userEvent.click(await screen.findByRole("button", { name: "Keep secrets out of logs" }))
     const sheet = await screen.findByRole("dialog")
-    await within(sheet).findByText("Logs are copied to many systems.")
+    await within(sheet).findByText("Do not log secrets.")
     await userEvent.click(within(sheet).getByRole("combobox", { name: "Add to" }))
     await userEvent.click(await screen.findByRole("option", { name: /Global settings/ }))
     await userEvent.keyboard("{Escape}")
@@ -192,10 +194,113 @@ describe("Rules library page", () => {
 
     const dialog = await screen.findByRole("dialog")
     await userEvent.click(within(dialog).getByRole("checkbox", { name: /Hash passwords/ }))
-    await userEvent.click(within(dialog).getByRole("button", { name: "Add 1 rules" }))
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add 1 rule" }))
 
     await waitFor(() => expect(posted).toEqual({ target: "global", exclude: ["strong-password-hashing"] }))
-    expect(await screen.findByText("Added 1 rules to Global settings")).toBeInTheDocument()
+    expect(await screen.findByText("Added 1 rule to Global settings")).toBeInTheDocument()
+  })
+
+  it("searches as you type, without pressing Enter", async () => {
+    const fetchSpy = mockApi(base)
+    renderWithProviders(<App />, { route: "/rules-library" })
+    await screen.findByRole("button", { name: "Keep secrets out of logs" })
+
+    await userEvent.type(screen.getByRole("textbox", { name: "Search rules" }), "logs")
+    await waitFor(() =>
+      expect(fetchSpy.mock.calls.map(([url]) => String(url))).toContainEqual(expect.stringContaining("/api/rules/library?q=logs")),
+    )
+  })
+
+  it("shows applied filters as chips and clears them all at once", async () => {
+    const fetchSpy = mockApi(base)
+    renderWithProviders(<App />, { route: "/rules-library?q=logs&severity=critical&pack=security" })
+    await screen.findByRole("button", { name: "Keep secrets out of logs" })
+
+    expect(screen.getByRole("button", { name: "Remove Severity filter" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Remove Pack filter" })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Remove Severity filter" }))
+    await waitFor(() =>
+      expect(String(fetchSpy.mock.calls.filter(([url]) => String(url).includes("/api/rules/library?")).at(-1)?.[0])).toContain(
+        "/api/rules/library?q=logs&pack=security",
+      ),
+    )
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear filters" }))
+    expect(screen.getByRole("textbox", { name: "Search rules" })).toHaveValue("")
+    expect(screen.queryByRole("button", { name: "Remove Pack filter" })).not.toBeInTheDocument()
+    await waitFor(() => expect(String(fetchSpy.mock.calls.at(-1)?.[0])).toMatch(/\/api\/rules\/library$/))
+  })
+
+  it("marks the pack being shown and clears it from its card", async () => {
+    const fetchSpy = mockApi(base)
+    renderWithProviders(<App />, { route: "/rules-library" })
+    const packsSection = await screen.findByRole("region", { name: "Packs" })
+    await userEvent.click(await within(packsSection).findByRole("button", { name: "Show rules" }))
+
+    const clear = await within(packsSection).findByRole("button", { name: "Clear" })
+    expect(clear).toHaveAttribute("aria-pressed", "true")
+    await waitFor(() =>
+      expect(fetchSpy.mock.calls.map(([url]) => String(url))).toContainEqual(expect.stringContaining("/api/rules/library?pack=security")),
+    )
+
+    await userEvent.click(clear)
+    expect(await within(packsSection).findByRole("button", { name: "Show rules" })).toHaveAttribute("aria-pressed", "false")
+  })
+
+  it("shows every pack on request", async () => {
+    mockApi(base)
+    renderWithProviders(<App />, { route: "/rules-library" })
+    const packsSection = await screen.findByRole("region", { name: "Packs" })
+    await userEvent.click(await within(packsSection).findByRole("button", { name: "Show all packs (2)" }))
+    expect(within(packsSection).getByText("Python")).toBeInTheDocument()
+    expect(within(packsSection).getByRole("button", { name: "Show featured" })).toBeInTheDocument()
+  })
+
+  it("does not offer pack rules the chosen settings already have", async () => {
+    const adopted = { targetKey: "global", repositoryId: null, path: null, label: "Global", libraryVersion: 1 }
+    mockApi({
+      ...base,
+      "GET /api/rules/library/packs": {
+        packs: [{ ...securityPack, rules: [{ ...secrets, addedTo: [adopted] }, securityPack.rules[1]!] }, { ...packs[1]!, rules: [bareExcept] }],
+      },
+    })
+    renderWithProviders(<App />, { route: "/rules-library" })
+    expect(await screen.findByText("1 of 2 in use")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Add Security hardening pack" }))
+
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByText("Already added")).toBeInTheDocument()
+    expect(within(dialog).getByRole("checkbox", { name: /Keep secrets out of logs/ })).toBeDisabled()
+    expect(within(dialog).getByRole("button", { name: "Add 1 rule" })).toBeEnabled()
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Select none" }))
+    expect(within(dialog).getByRole("button", { name: "Add 0 rules" })).toBeDisabled()
+    await userEvent.click(within(dialog).getByRole("button", { name: "Select all" }))
+    expect(within(dialog).getByRole("button", { name: "Add 1 rule" })).toBeEnabled()
+  })
+
+  it("steps to the next and previous rule from the detail sheet", async () => {
+    mockApi({
+      ...base,
+      "GET /api/rules/library/no-secrets-in-logs": { rule: secretsDetail },
+      "GET /api/rules/library/python-no-bare-except": {
+        rule: { ...bareExcept, instructions: "Catch specific exceptions.", paths: [], pattern: "except:", goodExample: null, badExample: null },
+      },
+    })
+    renderWithProviders(<App />, { route: "/rules-library" })
+    await userEvent.click(await screen.findByRole("button", { name: "Keep secrets out of logs" }))
+    const sheet = await screen.findByRole("dialog")
+    await within(sheet).findByText("Do not log secrets.")
+    expect(within(sheet).getByText("1 of 2")).toBeInTheDocument()
+    expect(within(sheet).getByRole("button", { name: "Previous rule" })).toBeDisabled()
+
+    await userEvent.click(within(sheet).getByRole("button", { name: "Next rule" }))
+    expect(await within(sheet).findByText("Catch specific exceptions.")).toBeInTheDocument()
+    expect(within(sheet).getByRole("heading", { name: "No bare except" })).toBeInTheDocument()
+    expect(within(sheet).getByRole("button", { name: "Next rule" })).toBeDisabled()
+
+    await userEvent.click(within(sheet).getByRole("button", { name: "Previous rule" }))
+    expect(await within(sheet).findByText("Do not log secrets.")).toBeInTheDocument()
   })
 
   it("lets members browse without adding", async () => {

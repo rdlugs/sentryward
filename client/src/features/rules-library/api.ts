@@ -19,6 +19,8 @@ export interface LibraryRuleSummary {
   id: string
   version: number
   title: string
+  // One or two sentences on what the rule protects against.
+  why: string
   severity: Severity
   category: string | null
   // Empty means any language.
@@ -31,7 +33,6 @@ export interface LibraryRuleSummary {
 }
 
 export interface LibraryRuleDetail extends LibraryRuleSummary {
-  why: string
   instructions: string
   paths: string[]
   pattern: string | null
@@ -93,6 +94,10 @@ export const LANGUAGE_LABELS: Record<string, string> = {
 
 export function languageLabel(language: string): string {
   return LANGUAGE_LABELS[language] ?? language
+}
+
+export function rulesText(count: number): string {
+  return count === 1 ? "1 rule" : `${count} rules`
 }
 
 // The first field error the server gave, else the error's message.

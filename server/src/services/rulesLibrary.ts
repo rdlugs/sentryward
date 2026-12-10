@@ -90,6 +90,8 @@ export function ruleSummary(rule: LibraryRule, places: AdoptionPlace[] = []) {
     id: rule.id,
     version: rule.version,
     title: rule.title,
+    // On the list too, so a card can say what the rule is for without a second request.
+    why: rule.why,
     severity: rule.rule.severity,
     category: rule.rule.category ?? null,
     languages: rule.languages,
@@ -104,7 +106,6 @@ export function ruleSummary(rule: LibraryRule, places: AdoptionPlace[] = []) {
 export function ruleDetail(rule: LibraryRule, places: AdoptionPlace[] = []) {
   return {
     ...ruleSummary(rule, places),
-    why: rule.why,
     instructions: rule.rule.description,
     paths: rule.rule.paths ?? [],
     pattern: rule.rule.pattern ?? null,

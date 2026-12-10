@@ -25,7 +25,15 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   Endpoints: `GET /api/rules/library`, `GET /api/rules/library/packs`,
   `GET /api/rules/library/:id`, `POST /api/rules/library/:id/add`,
   `POST /api/rules/library/packs/:pack/add`. The empty Team rules list links to
-  the library.
+  the library. Rule cards show why the rule matters (list items carry `why`)
+  with a severity-coloured edge; search runs as you type; applied filters show
+  as removable chips with **Clear filters**; the pack being shown is
+  highlighted and can be cleared from its card, every pack can be listed, and
+  each pack card says how many of its rules are in use. The rule sheet steps to
+  the previous or next rule (buttons or arrow keys), has copy buttons on
+  examples and patterns, and links to the rule's pack. The add-pack dialog
+  scrolls, has select all/none, and marks rules the chosen settings already
+  have.
 - Linked repositories: `review.linked_repositories` (a repository's Files tab
   in Review settings, or `.sentryward.yaml`) lets a review read up to three other
   repositories of the same workspace as read-only context, at their default

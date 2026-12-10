@@ -2,22 +2,25 @@ import { useState } from "react"
 import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 import { SearchableSelect } from "@/components/SearchableSelect"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import type { ForgeRepo } from "@/features/forge/api"
 import { SeverityBadge } from "@/features/reviews/badges"
-import { errorText, useAddLibraryPack, type LibraryPack } from "./api"
+import { cn } from "@/lib/utils"
+import { errorText, rulesText, useAddLibraryPack, type LibraryPack } from "./api"
 import { decodeTarget, GLOBAL, targetOptions } from "./targets"
 
 // Adds a pack's rules to one target, with a checkbox per rule to leave it
-// out. Rules the target already has (by id) are skipped and reported.
+// out. Rules the target already holds are shown but cannot be ticked; the
+// server would skip them anyway.
 export function AddPackDialog(props: { pack: LibraryPack | null; repos: ForgeRepo[]; onOpenChange: (open: boolean) => void }) {
   const { pack } = props
   return (
     <Dialog open={pack !== null} onOpenChange={props.onOpenChange}>
-      <DialogContent className="sm:max-w-xl">
+      <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-xl">
         {pack && <PackForm key={pack.id} pack={pack} repos={props.repos} onDone={() => props.onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
@@ -31,7 +34,10 @@ function PackForm(props: { pack: LibraryPack; repos: ForgeRepo[]; onDone: () => 
   const [excluded, setExcluded] = useState<Set<string>>(new Set())
   const [error, setError] = useState<string>()
   const options = targetOptions(props.repos)
-  const kept = pack.rules.length - excluded.size
+  // Target values are spelled like the server's target keys, so they compare directly.
+  const present = new Set(pack.rules.filter((rule) => rule.addedTo.some((place) => place.targetKey === target)).map((rule) => rule.id))
+  const available = pack.rules.filter((rule) => !present.has(rule.id))
+  const kept = available.filter((rule) => !excluded.has(rule.id)).length
 
   function toggle(id: string, include: boolean) {
     setExcluded((current) => {
@@ -48,7 +54,7 @@ function PackForm(props: { pack: LibraryPack; repos: ForgeRepo[]; onDone: () => 
       const result = await add.mutateAsync({ pack: pack.id, target: decodeTarget(target), exclude: [...excluded] })
       const where = options.find((option) => option.value === target)?.label ?? "the settings"
       const skipped = result.alreadyPresent.length ? ` (${result.alreadyPresent.length} already there)` : ""
-      toast.success(`Added ${result.added.length} rules to ${where}${skipped}`)
+      toast.success(`Added ${rulesText(result.added.length)} to ${where}${skipped}`)
       props.onDone()
     } catch (caught) {
       setError(errorText(caught, "Could not add the pack"))
@@ -60,28 +66,66 @@ function PackForm(props: { pack: LibraryPack; repos: ForgeRepo[]; onDone: () => 
       <DialogHeader>
         <DialogTitle>Add {pack.title} pack</DialogTitle>
         <DialogDescription>
-          Each rule is copied into the chosen settings. Rules with an id those settings already have are left as they are.
+          Each rule is copied into the chosen settings. Rules those settings already have are left as they are.
         </DialogDescription>
       </DialogHeader>
       <Field>
         <FieldLabel htmlFor="pack-target">Add to</FieldLabel>
         <SearchableSelect id="pack-target" value={target} onValueChange={setTarget} options={options} />
       </Field>
-      <fieldset className="flex flex-col gap-2">
-        <legend className="mb-2 text-sm font-medium">Rules</legend>
-        {pack.rules.map((rule) => {
-          const id = `pack-rule-${rule.id}`
-          return (
-            <label key={rule.id} htmlFor={id} className="flex items-center gap-3 rounded-md border p-2.5 text-sm">
-              <Checkbox id={id} checked={!excluded.has(rule.id)} onCheckedChange={(checked) => toggle(rule.id, checked === true)} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{rule.title}</span>
-                <span className="block truncate font-mono text-xs text-muted-foreground">{rule.id}</span>
-              </span>
-              <SeverityBadge severity={rule.severity} />
-            </label>
-          )
-        })}
+      <fieldset className="flex min-h-0 flex-col gap-2">
+        {/* A legend must be the fieldset's first child, so the visible header beside the buttons is separate. */}
+        <legend className="sr-only">Rules</legend>
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm font-medium">
+            <span aria-hidden>Rules </span>
+            <span className="font-normal text-muted-foreground" aria-live="polite">
+              ({kept} of {available.length} selected)
+            </span>
+          </p>
+          <div className="flex gap-1">
+            <Button type="button" variant="ghost" size="xs" onClick={() => setExcluded(new Set())} disabled={excluded.size === 0}>
+              Select all
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => setExcluded(new Set(available.map((rule) => rule.id)))}
+              disabled={kept === 0}
+            >
+              Select none
+            </Button>
+          </div>
+        </div>
+        <div className="-mx-1 flex max-h-[50vh] flex-col gap-2 overflow-y-auto px-1 py-0.5">
+          {pack.rules.map((rule) => {
+            const id = `pack-rule-${rule.id}`
+            const already = present.has(rule.id)
+            return (
+              <label
+                key={rule.id}
+                htmlFor={id}
+                className={cn(
+                  "flex items-center gap-3 rounded-md border p-2.5 text-sm transition-colors",
+                  already ? "bg-muted/40 text-muted-foreground" : "cursor-pointer hover:bg-muted/40",
+                )}
+              >
+                <Checkbox
+                  id={id}
+                  checked={!already && !excluded.has(rule.id)}
+                  disabled={already}
+                  onCheckedChange={(checked) => toggle(rule.id, checked === true)}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{rule.title}</span>
+                  <span className="block truncate font-mono text-xs text-muted-foreground">{rule.id}</span>
+                </span>
+                {already ? <Badge variant="outline">Already added</Badge> : <SeverityBadge severity={rule.severity} />}
+              </label>
+            )
+          })}
+        </div>
       </fieldset>
       {error && <FieldError>{error}</FieldError>}
       <DialogFooter>
@@ -92,7 +136,7 @@ function PackForm(props: { pack: LibraryPack; repos: ForgeRepo[]; onDone: () => 
         </DialogClose>
         <Button type="button" onClick={onAdd} disabled={add.isPending || kept === 0}>
           {add.isPending && <Loader2 className="animate-spin" />}
-          {kept === pack.rules.length ? "Add all rules" : `Add ${kept} rules`}
+          {available.length === 0 ? "Nothing to add" : kept === available.length && kept > 1 ? "Add all rules" : `Add ${rulesText(kept)}`}
         </Button>
       </DialogFooter>
     </>

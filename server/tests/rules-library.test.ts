@@ -126,6 +126,7 @@ describe("browsing", () => {
     expect(res.body.rules).toHaveLength(Math.min(res.body.pageSize, res.body.total));
     expect(res.body.packs.map((pack: { id: string }) => pack.id)).toContain("security");
     expect(res.body.facets.severity.critical).toBeGreaterThan(0);
+    expect(res.body.rules.every((rule: { why: string }) => rule.why.length > 0)).toBe(true);
     const second = await request(app).get("/api/rules/library?page=2").set("Cookie", cookie);
     expect(second.body.rules[0].id).not.toBe(res.body.rules[0].id);
   });
