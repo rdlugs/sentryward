@@ -8,6 +8,15 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
+Sentryward remains pre-1.0, and this release has two breaking changes for API
+and webhook integrations: the LLM connection API is keyed by connection name
+(`PUT /api/settings/api-keys/order` takes `{ names }` instead of
+`{ providers }`), and webhook deliveries no longer carry the body-only
+`X-Sentryward-Signature` header deprecated in 0.5.0. AI findings still need
+human verification.
+
 ### Added
 
 - Rules library: **Workspace → Rules library** is a catalog of 47 ready-made
@@ -123,6 +132,28 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 - The Scope and profile card on Review settings has a solid background
   (`bg-card`, like the settings cards below it) instead of a translucent one
   that let the page's dot pattern show through.
+
+### Removed
+
+- Webhook deliveries no longer send the body-only `X-Sentryward-Signature`
+  header, deprecated in 0.5.0 because a captured delivery could be replayed
+  indefinitely. Receivers must check `X-Sentryward-Signature-V2`, which covers
+  `X-Sentryward-Timestamp` and the body, and reject old timestamps (see the
+  README's webhook verification example).
+
+### Upgrade notes
+
+- Back up the database and `ENCRYPTION_KEY` before upgrading. The server
+  applies this release's migrations on start: `llm_connection_names` (adds a
+  `name` to each stored LLM connection, set to its provider, so saved settings
+  and the saved connection order keep resolving), `repository_linked_repositories`
+  and `library_rule_adoptions`.
+- Scripts that reorder LLM connections must send
+  `PUT /api/settings/api-keys/order` with `{ names }` (connection names) instead
+  of `{ providers }`. Paths named after a provider keep working for connections
+  saved before names.
+- Move webhook receivers that still check `X-Sentryward-Signature` to
+  `X-Sentryward-Signature-V2` before upgrading; the old header is no longer sent.
 
 ### Fixed
 
@@ -2353,7 +2384,8 @@ boundaries.
 - The Docker Compose setup is for development, not public production hosting.
 - Registration is open, with no invitation gate.
 
-[Unreleased]: https://github.com/rdlugs/sentryward/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/rdlugs/sentryward/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/rdlugs/sentryward/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rdlugs/sentryward/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/rdlugs/sentryward/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rdlugs/sentryward/compare/v0.2.0...v0.3.0

@@ -14,6 +14,45 @@ publication step with: verify the GitHub release was published from the
 changelog section, with its upgrade notes and the right Latest or pre-release
 marking. The first full check of this job is the next real tag push.
 
+## 0.6.0 preparation (2026-12-10)
+
+Release metadata is prepared for `v0.6.0`. Both package manifests and
+lockfile root entries use `0.6.0`, and the production env example and README
+pin it. The changelog's `0.6.0` section has the release notes, a Removed
+section, upgrade notes (database backup, the `llm_connection_names`,
+`repository_linked_repositories` and `library_rule_adoptions` migrations, the
+`{ names }` payload for `PUT /api/settings/api-keys/order`, moving webhook
+receivers to `X-Sentryward-Signature-V2`) and comparison link. Every merged
+pull request since `v0.5.0` (#334 to #346) has an entry. As 0.5.0 announced,
+webhook deliveries no longer send the body-only `X-Sentryward-Signature`
+header; the README and tests are updated.
+
+### Verification
+
+- Server: 2590 tests pass, type check passes, and Prisma schema
+  validation passes.
+- Client: 827 tests pass with `--maxWorkers=2`; type check, lint and
+  production build pass. Lint reports the same two Fast Refresh warnings in
+  `AuthProvider.tsx` as 0.5.0, and the build reports the same chunk-size warning.
+- The production Compose file renders with `.env.production.example` (and
+  placeholder secrets), using image `ghcr.io/rdlugs/sentryward:0.6.0`.
+- The release workflow's notes extraction, run locally against the changelog,
+  finds the `0.6.0` section and its compare link.
+- Dependency audits: server and client report zero findings with and without
+  dev dependencies.
+- Not performed: a production image build, an upgrade from a 0.5.0 database, a
+  browser walkthrough, a live forge/model review, or hosted CI on the
+  preparation commit.
+
+### Publication steps
+
+- [ ] Authorize staging and committing the preparation changes.
+- [ ] Push the approved commit and obtain passing hosted CI for it.
+- [ ] Create and push `v0.6.0` on that verified commit.
+- [ ] Verify both architecture images are published to GHCR and `latest` moved.
+- [ ] Verify the GitHub release was published from the `0.6.0` changelog
+  section, with its Removed section and upgrade notes, and marked Latest.
+
 ## 0.5.0 preparation (2026-12-04)
 
 Release metadata is prepared for `v0.5.0`. Both package manifests and
@@ -59,7 +98,7 @@ under Security.
 - [ ] Verify the GitHub release was published from the `0.5.0` changelog
   section, with its upgrade notes and marked Latest (this is the release
   job's first real run).
-- [ ] Plan removal of the body-only `X-Sentryward-Signature` header for 0.6.0,
+- [x] Plan removal of the body-only `X-Sentryward-Signature` header for 0.6.0,
   as the deprecation notice promises.
 
 ## 0.4.0 preparation (2026-11-07)

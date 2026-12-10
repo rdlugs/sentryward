@@ -22,10 +22,9 @@ import { FORGE_INFO } from "../review/forge/providers.ts";
 import type { ResultSummary } from "../review/render/json.ts";
 import { formatDigestTime } from "./digestSchedule.ts";
 
-// Body-only signature, kept for receivers written before SIGNATURE_V2_HEADER.
-// Deprecated: it can be replayed indefinitely; removed in the next minor release.
-export const SIGNATURE_HEADER = "X-Sentryward-Signature";
-// Covers "<timestamp>.<body>", so a receiver can reject an old delivery.
+// Covers "<timestamp>.<body>", so a receiver can reject an old delivery. The
+// body-only X-Sentryward-Signature it replaced could be replayed indefinitely
+// and was removed in 0.6.0.
 export const SIGNATURE_V2_HEADER = "X-Sentryward-Signature-V2";
 export const TIMESTAMP_HEADER = "X-Sentryward-Timestamp";
 export const DELIVERY_HEADER = "X-Sentryward-Delivery";
@@ -1427,7 +1426,6 @@ export async function deliver(
         [DELIVERY_HEADER]: deliveryId,
         [TIMESTAMP_HEADER]: timestamp,
         [SIGNATURE_V2_HEADER]: signatures(secrets, (secret) => timestampedSignature(secret, timestamp, body)),
-        [SIGNATURE_HEADER]: signatures(secrets, (secret) => signature(secret, body)),
       });
       return;
     }
