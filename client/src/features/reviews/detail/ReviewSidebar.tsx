@@ -314,6 +314,13 @@ function ChangeCard({ review, result }: { review: ReviewDetail; result: ReviewRe
             </span>
           </Row>
         )}
+        {result?.historyFiles && result.historyFiles.length > 0 && (
+          <Row label="Git history">
+            <span title={`Files whose git history the reviewer was shown: ${result.historyFiles.join(", ")}`}>
+              {result.historyFiles.length} file{result.historyFiles.length === 1 ? "" : "s"}
+            </span>
+          </Row>
+        )}
         {result?.linkedContext && result.linkedContext.length > 0 && (
           // Only repositories a pass read; the commit and files are on hover.
           <Row label="Linked repos">

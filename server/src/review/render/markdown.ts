@@ -407,6 +407,15 @@ function walkthroughSection(
     }
     lines.push("", "</details>");
   }
+  // Collapsed: churn is a hint for reviewers, not a risk the change adds.
+  if (options.blastRadius !== false && walkthrough.hotspots?.length) {
+    lines.push("", "<details>", `<summary>🔥 History hotspots (${walkthrough.hotspots.length})</summary>`, "");
+    lines.push("| File | Why |", "| --- | --- |");
+    for (const spot of walkthrough.hotspots) {
+      lines.push(`| \`${codeCell(spot.path)}\` | ${inline(spot.reason)} |`);
+    }
+    lines.push("", "</details>");
+  }
   if (walkthrough.fileSummaries.length) {
     lines.push("", "<details>", `<summary>📂 Changes (${plural(walkthrough.fileSummaries.length, "file")})</summary>`, "");
     lines.push("| File | Summary |", "| --- | --- |");

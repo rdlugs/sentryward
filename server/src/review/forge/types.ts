@@ -128,7 +128,46 @@ export interface ForgeAdapter {
   // head pipeline on GitLab. No checks or pipeline is an empty result, not an
   // error; a missing permission throws.
   getToolAnnotations(ref: ForgeRef): Promise<ToolResults>;
+  // Commits that touched `path` and are reachable from `ref`, newest first, at
+  // most `limit` (one page, capped at MAX_FILE_COMMITS), and only those
+  // authored after `since` (ISO 8601) when given. A path or ref the forge does
+  // not know is an empty list. Fixed by the sha and the window, so read
+  // through the cache.
+  fileCommits(project: string, path: string, ref: string, options: FileCommitsOptions): Promise<CommitInfo[]>;
+  // Who last changed lines start..end of `path` at `ref`: ranges clipped to
+  // that window, in line order. A missing path is an empty list.
+  blameLines(project: string, path: string, ref: string, start: number, end: number): Promise<BlameRange[]>;
+  // The commit a change's diff starts from: the merge base of `base` and
+  // `head`, or null when either is gone or they share no history. Fixed by
+  // the two shas, so read through the cache.
+  mergeBase(project: string, base: string, head: string, cache?: ForgeCache): Promise<string | null>;
 }
+
+// Git history of a file, read through the forge (review.history). Every text
+// field is written by whoever committed it, so prompts treat it as untrusted.
+export interface CommitInfo {
+  sha: string;
+  // The first line of the commit message.
+  title: string;
+  authorName: string;
+  // ISO 8601.
+  authoredAt: string;
+  webUrl?: string;
+}
+
+export interface BlameRange {
+  start: number;
+  end: number;
+  commit: CommitInfo;
+}
+
+export interface FileCommitsOptions {
+  limit: number;
+  since?: string;
+}
+
+// One page of either forge's commit list.
+export const MAX_FILE_COMMITS = 100;
 
 // GitHub's compare endpoint lists at most this many files and says nothing
 // when it stops, so a list this long may be incomplete.

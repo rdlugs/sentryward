@@ -8,6 +8,27 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- Git history as review context: `review.history` (off by default; **Git
+  history** under Scope and context, or `history:` in `.sentryward.yaml` with
+  `enabled`, `lookback_days` and `max_commits`) shows each pass a `HISTORY`
+  block per changed file, read where the diff starts (a GitHub pull request's
+  merge base, a GitLab merge request's base): the commit that last changed the
+  lines each hunk edits, commit and author counts in the window, and recent
+  commits, with fix and revert commits tagged, so a change that reopens a
+  recent fix can be reported. Busy files and edits of recent fixes are listed
+  as **History hotspots** in the walkthrough (and the summary comment) and
+  weighed in its blast radius, without becoming risky areas, so they never
+  start an auto deep review or hold back an approval. Agentic passes get
+  `file_history` and `blame_lines` tools. Commit text is wrapped as untrusted.
+  At most 10 files (an incremental review reads the files it reviews again
+  first) and two forge calls each, cached per commit; the review result
+  records `historyFiles`, the files whose history a pass was shown, in the
+  review page's sidebar. Reviews stored before the setting existed still
+  allow an incremental review on the next push. The forge
+  adapters gain `fileCommits`, `blameLines` and `mergeBase`.
+
 ## [0.6.0] - 2026-12-10
 
 Sentryward remains pre-1.0, and this release has two breaking changes for API

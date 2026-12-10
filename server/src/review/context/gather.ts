@@ -3,6 +3,7 @@ import { limiter, mapLimit } from "../core/mapLimit.ts";
 import type { Chunk, ChunkPart } from "./chunk.ts";
 import type { LinkedRead, LinkedSource } from "./linked.ts";
 import { gatherLinked } from "./linkedGather.ts";
+import { historyBlock, type FileHistory, type HistorySource } from "./history.ts";
 import {
   CONTEXT_PRIORITY,
   MAX_CONTEXT_FILE_CHARS,
@@ -36,6 +37,18 @@ export interface ContextSource {
   // the path is missing or not a directory. Only agentic passes list
   // directories, so a source may leave it out.
   listDir?(path: string): Promise<DirListing | null>;
+  // Git history at the change's base revision (review.history). Offered only
+  // when the setting is on, so history context and the agentic history tools
+  // exist exactly when the source has both.
+  fileHistory?: HistorySource["fileHistory"];
+  blame?: HistorySource["blame"];
+}
+
+// The source's history methods, when it has both.
+export function historySource(source: ContextSource | undefined): HistorySource | undefined {
+  if (!source?.fileHistory || !source.blame) return undefined;
+  const { fileHistory, blame } = source;
+  return { fileHistory: fileHistory.bind(source), blame: blame.bind(source) };
 }
 
 // Directories end in "/" and symlinks in "@" (their target's type is unknown
@@ -58,6 +71,9 @@ export interface GatherInput {
   // Linked repositories to search for the change's contract terms
   // (linkedGather.ts).
   linked?: LinkedSource[];
+  // Git history already read for the changed files (history.ts), by path,
+  // shown as a HISTORY block beside each part's other context.
+  history?: { files: Map<string, FileHistory>; lookbackDays: number; now?: Date };
 }
 
 // A file outside the change that calls into it, directly or through others.
@@ -347,6 +363,9 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
     const blocks = lines ? fileContextBlocks(part.file, part.hunks, lines) : [];
     if (lines) blocks.push(...(await definitionBlocks(part, lines.join("\n"), inChunk)));
     blocks.push(...callerBlocks(part, (await tracing).get(part) ?? []));
+    const history = input.history?.files.get(part.file.path);
+    const block = history && historyBlock(history, part.hunks, input.history!.lookbackDays, input.history!.now);
+    if (block) blocks.push(block);
     return blocks;
   }
 

@@ -158,6 +158,20 @@ const agentFilesShape = {
   maxChars: z.number().int().min(1000).max(32_000),
 };
 
+// Git history of the changed files, read at the base revision through the
+// forge (context/history.ts): who last changed the edited lines, recent
+// commits and how busy each file is. A change that edits lines a recent fix
+// or revert wrote is shown that commit; churn feeds the walkthrough. About two
+// forge calls per changed file, cached by sha, never a code search. Commit
+// text is untrusted: anyone with push access wrote it.
+const historyShape = {
+  enabled: z.boolean(),
+  // How far back churn and the fix/revert flag look.
+  lookbackDays: z.number().int().min(7).max(365),
+  // Commits read per file (one page).
+  maxCommits: z.number().int().min(5).max(100),
+};
+
 // Another repository of the workspace a review may read as evidence, at its
 // default branch unless ref names one. Matched by path when the review runs
 // (services/linkedRepos.ts), so a link to a repository since removed is
@@ -222,6 +236,7 @@ const reviewShape = {
   agent: z.strictObject(agentShape),
   deep: z.strictObject(deepShape),
   agentFiles: z.strictObject(agentFilesShape),
+  history: z.strictObject(historyShape),
   // Read-only context from other repositories (at most three, to bound cost
   // and latency). The dashboard saves them in Repository.linkedRepositories,
   // not in a settings layer (load.ts adds them to the repository layer, even
@@ -605,6 +620,7 @@ export const configOverrideSchema = z
         agent: z.strictObject(agentShape).partial(),
         deep: z.strictObject(deepShape).partial(),
         agentFiles: z.strictObject(agentFilesShape).partial(),
+        history: z.strictObject(historyShape).partial(),
       })
       .partial(),
     output: z
@@ -739,6 +755,7 @@ export const DEFAULT_CONFIG: Config = {
     agent: { maxSteps: 8, maxToolTokens: 30_000, maxSearches: 5 },
     deep: { enabled: false, autoOn: [...RISK_KINDS], specialists: [...SPECIALISTS], passes: "separate", scope: "all" },
     agentFiles: { enabled: false, maxChars: 8000 },
+    history: { enabled: false, lookbackDays: 90, maxCommits: 30 },
     linkedRepositories: [],
   },
   // The quiet setup the Display tab offers as its Standard preset: findings

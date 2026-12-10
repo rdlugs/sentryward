@@ -66,6 +66,7 @@ const schema: ConfigSchema = {
         scope: "all",
       },
       agentFiles: { enabled: false, maxChars: 8000 },
+      history: { enabled: false, lookbackDays: 90, maxCommits: 30 },
       linkedRepositories: [],
     },
     output: {
@@ -193,6 +194,21 @@ describe("toSettings", () => {
     expect(toSettings(saved, { ...form, choices: { ...form.choices, agentFiles: INHERIT }, numbers: { ...form.numbers, maxChars: "" } })).toEqual({})
   })
 
+  it("round-trips git history and its window", () => {
+    const saved = { review: { history: { enabled: true, lookbackDays: 30, maxCommits: 50 } } }
+    const form = toForm(saved)
+    expect(form.choices.history).toBe("true")
+    expect(form.numbers.lookbackDays).toBe("30")
+    expect(form.numbers.maxCommits).toBe("50")
+    expect(toSettings(saved, form)).toEqual(saved)
+    const cleared = {
+      ...form,
+      choices: { ...form.choices, history: INHERIT },
+      numbers: { ...form.numbers, lookbackDays: "", maxCommits: "" },
+    }
+    expect(toSettings(saved, cleared)).toEqual({})
+  })
+
   it("saves the trigger choices and skip lists", () => {
     const form = toForm({})
     const inherit = {
@@ -210,6 +226,7 @@ describe("toSettings", () => {
       deepPasses: INHERIT,
       deepScope: INHERIT,
       agentFiles: INHERIT,
+      history: INHERIT,
       approval: INHERIT,
       approvalWhen: INHERIT,
       approvalRequestChanges: INHERIT,
