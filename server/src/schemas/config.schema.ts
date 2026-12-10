@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_RULE_PATTERN_CHARS, MAX_RULES, dashboardOverrideSchema } from "../review/config/schema.ts";
+import { MAX_RULE_PATTERN_CHARS, MAX_RULES, dashboardOverrideSchema, savedSettingsSchema } from "../review/config/schema.ts";
 import { forgeProviderSchema } from "../review/core/models.ts";
 
 // Replaces the global config as a whole; an empty object resets it to the
@@ -10,7 +10,7 @@ import { forgeProviderSchema } from "../review/core/models.ts";
 // a page loaded before revisions existed then gets the 409 "reload" answer
 // a stale page gets, not a validation error naming a field it never shows.
 export const updateGlobalConfigSchema = z.object({
-  settings: dashboardOverrideSchema,
+  settings: savedSettingsSchema,
   revision: z.string().max(64).optional(),
 });
 

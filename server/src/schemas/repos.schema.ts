@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { dashboardOverrideSchema, directoryPathSchema } from "../review/config/schema.ts";
+import { directoryPathSchema, linkedRepositoriesSchema, savedSettingsSchema } from "../review/config/schema.ts";
 
 // Without a connectionId, lists the added repositories of every connection.
 export const listReposQuerySchema = z.object({
@@ -46,7 +46,7 @@ export const enableRepoSchema = z.object({
 export const updateRepoSchema = z
   .object({
     enabled: z.boolean().optional(),
-    settings: dashboardOverrideSchema.optional(),
+    settings: savedSettingsSchema.optional(),
     settingsRevision: z.string().max(64).optional(),
     followGlobal: z.boolean().optional(),
   })
@@ -64,6 +64,9 @@ export const repoConfigQuerySchema = z.object({ directory: z.string().min(1).max
 export const addDirectorySchema = z.object({ path: directoryPathSchema });
 
 // `settings` replaces the folder's saved overrides as a whole.
-export const updateDirectorySchema = z.object({ path: directoryPathSchema, settings: dashboardOverrideSchema });
+export const updateDirectorySchema = z.object({ path: directoryPathSchema, settings: savedSettingsSchema });
+
+// Replaces the repository's linked repositories as a whole; [] removes them.
+export const updateRepoLinksSchema = z.object({ links: linkedRepositoriesSchema });
 
 export const directoryQuerySchema = z.object({ path: directoryPathSchema });

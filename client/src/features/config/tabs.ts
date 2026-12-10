@@ -14,7 +14,12 @@ export const CONFIG_TABS = [
     icon: ListChecks,
     description: "What gets reported and what fails the review.",
   },
-  { value: "files", label: "Files", icon: FileCode, description: "Which files are reviewed and how a large change is split." },
+  {
+    value: "files",
+    label: "Files",
+    icon: FileCode,
+    description: "Which files are reviewed, what other code the review may read, and how a large change is split.",
+  },
   {
     value: "display",
     label: "Display",

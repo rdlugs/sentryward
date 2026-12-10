@@ -991,6 +991,28 @@ describe("Repositories page", () => {
     expect(within(on).getByRole("link", { name: "Custom" })).toHaveAttribute("href", "/configuration?repo=r2")
   })
 
+  it("lists each repository's linked repositories, linked to its Files tab", async () => {
+    mockApi({
+      "GET /api/connections": { connections: [gitlabConnection], availableApps: [] },
+      "GET /api/connections/c1/status": { status: "active" },
+      "GET /api/repos": {
+        repos: [
+          addedRepo("r1", "team/web", { linkedRepositories: [{ repo: "team/api", ref: "release" }, { repo: "team/gone" }] }),
+          addedRepo("r2", "team/api"),
+        ],
+      },
+    })
+    renderWithProviders(<App />, { route: "/repositories?tab=repositories" })
+
+    expect(await screen.findByRole("columnheader", { name: "Linked" })).toBeInTheDocument()
+    const web = await screen.findByRole("row", { name: "team/web" })
+    const link = within(web).getByRole("link", { name: "Linked repositories of team/web: team/api@release, team/gone" })
+    expect(link).toHaveAttribute("href", "/configuration?repo=r1&tab=files")
+    // No longer in the workspace, so reviews skip it.
+    expect(within(link).getByText("team/gone")).toHaveClass("line-through")
+    expect(within(screen.getByRole("row", { name: "team/api" })).getByText("-")).toBeInTheDocument()
+  })
+
   describe("bulk actions", () => {
     const repos = [addedRepo("r1", "team/api", { enabled: false }), addedRepo("r2", "team/web", { enabled: false }), addedRepo("r3", "team/docs")]
     const base = {

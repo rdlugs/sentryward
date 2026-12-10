@@ -172,6 +172,24 @@ export function affectedLines(finding: Finding): string[] {
   return ["", `**📎 Affected:** ${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`];
 }
 
+// The linked repository's code a cross-repo finding was checked against.
+// Repository and path are workspace data and the quote was verified against
+// what the review read, but all of it is still another repository's text, so
+// it is only ever code. checkCounterparts has already cut the quote to a few
+// lines.
+export function counterpartLines(finding: Finding): string[] {
+  const counterpart = finding.counterpart;
+  if (!counterpart) return [];
+  // Inside a fence a mention pings nobody, but a marker would still be read.
+  const quote = counterpart.quote.replace(/<!--\s*sentryward:/gi, "<!-- (quoted) sentryward:");
+  return ["", `**🔗 Counterpart in ${codeSpan(`${counterpart.repo}:${counterpart.path}`)}:**`, "", fence(quote)];
+}
+
+// Marks a cross-repo finding next to its severity and category.
+export function crossRepoSuffix(finding: Finding): string {
+  return finding.counterpart ? " · [cross-repo]" : "";
+}
+
 export function fixRationaleLines(finding: Finding): string[] {
   return finding.fixRationale ? ["", `**🛠️ Why this fix works:** ${sanitize(finding.fixRationale)}`] : [];
 }
@@ -191,8 +209,8 @@ function locatedTitle(finding: Located & { title: string }): string {
   return finding.file ? `${location(finding)}: ${inline(finding.title)}` : inline(finding.title);
 }
 
-function indexLine(finding: Located & { severity: Severity; title: string }): string {
-  return `- ${SEVERITY_ICON[finding.severity]} **${finding.severity}** ${locatedTitle(finding)}`;
+function indexLine(finding: Located & { severity: Severity; title: string; counterpart?: unknown }): string {
+  return `- ${SEVERITY_ICON[finding.severity]} **${finding.severity}** ${locatedTitle(finding)}${finding.counterpart ? " [cross-repo]" : ""}`;
 }
 
 function bucketSummary(bucket: Bucket, count: number): string {
@@ -238,8 +256,15 @@ function plainText(text: string): string {
 
 // The area the requester asked this run to look hardest at, so readers know why
 // some code got more attention.
+// Linked repositories the review read, on a clean pass too: no line means
+// none was consulted, whatever the config lists.
 function focusLines(result: ReviewResult): string[] {
-  return result.focus ? ["", `**🎯 Focus:** ${plainText(result.focus)}`] : [];
+  return [
+    ...(result.focus ? ["", `**🎯 Focus:** ${plainText(result.focus)}`] : []),
+    ...(result.linkedContext?.length
+      ? ["", `**🔗 Additional context used:** ${result.linkedContext.map((link) => codeSpan(`${link.repo}@${link.ref}`)).join(", ")}`]
+      : []),
+  ];
 }
 
 function countsLine(result: ReviewResult): string {
@@ -398,11 +423,12 @@ function findingDetail(finding: Finding): string[] {
   const lines = [
     `#### ${locatedTitle(finding)}`,
     "",
-    `${SEVERITY_ICON[finding.severity]} *${finding.severity} · ${finding.category} · ${finding.kind.replace(/_/g, " ")}${toolSuffix(finding)}${ruleSuffix(finding)}${reviewerSuffix(finding)}${verificationSuffix(finding)}*`,
+    `${SEVERITY_ICON[finding.severity]} *${finding.severity} · ${finding.category} · ${finding.kind.replace(/_/g, " ")}${crossRepoSuffix(finding)}${toolSuffix(finding)}${ruleSuffix(finding)}${reviewerSuffix(finding)}${verificationSuffix(finding)}*`,
     "",
     sanitize(finding.body),
     ...impactLines(finding),
     ...affectedLines(finding),
+    ...counterpartLines(finding),
   ];
   if (finding.evidenceNote) lines.push("", `**🔎 Evidence:** ${sanitize(finding.evidenceNote)}`);
   if (finding.suggestion) lines.push("", fence(finding.suggestion));

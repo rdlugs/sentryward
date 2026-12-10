@@ -180,6 +180,7 @@ function toRepo(project: GlProject): ForgeRepo {
     fullPath: project.path_with_namespace,
     defaultBranch: project.default_branch ?? "main",
     private: project.visibility !== "public",
+    visibility: project.visibility,
     webUrl: project.web_url,
   };
 }
@@ -479,6 +480,18 @@ export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
       webUrl: mr.web_url,
       updatedAt: mr.updated_at,
     }));
+  }
+
+  async resolveRef(project: string, ref: string): Promise<string | null> {
+    try {
+      const commit = await this.http.json<{ id: string }>(
+        `${this.project(project)}/repository/commits/${encodeURIComponent(ref)}`,
+      );
+      return commit.id || null;
+    } catch (err) {
+      if (isNotFound(err)) return null;
+      throw err;
+    }
   }
 
   async getFileAtRef(project: string, path: string, ref: string): Promise<string | null> {

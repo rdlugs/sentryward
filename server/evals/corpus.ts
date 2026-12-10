@@ -37,6 +37,12 @@ const caseFileSchema = z.strictObject({
   traps: z.array(trapSchema).default([]),
   // camelCase, like the dashboard layers, applied as the trigger layer.
   config: configOverrideSchema.default({}),
+  // Linked repositories the review may read (review.linkedRepositories), each
+  // a tree at linked/<name>/ standing in for that repository at `ref`.
+  linked: z
+    .array(z.strictObject({ name: z.string().regex(/^[\w.-]+(\/[\w.-]+)+$/), ref: z.string().min(1).default("main") }))
+    .max(3)
+    .default([]),
 });
 
 export interface Expected {
@@ -63,6 +69,7 @@ export interface EvalCase {
   expected: Expected[];
   traps: Trap[];
   config: ConfigOverride;
+  linked: { name: string; ref: string }[];
 }
 
 export function loadCase(dir: string, id: string): EvalCase {
@@ -107,6 +114,10 @@ export function loadCase(dir: string, id: string): EvalCase {
     })),
     traps: spec.traps.map(({ file, lines, note }) => ({ file, startLine: lines[0], endLine: lines[1], note })),
     config: spec.config,
+    linked: spec.linked.map((link) => {
+      if (!existsSync(join(dir, "linked", link.name))) throw new Error(`${id}: linked/${link.name}/ is missing`);
+      return link;
+    }),
   };
 }
 

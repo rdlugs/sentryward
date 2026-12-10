@@ -158,6 +158,21 @@ const agentFilesShape = {
   maxChars: z.number().int().min(1000).max(32_000),
 };
 
+// Another repository of the workspace a review may read as evidence, at its
+// default branch unless ref names one. Matched by path when the review runs
+// (services/linkedRepos.ts), so a link to a repository since removed is
+// skipped with a warning rather than breaking saved settings.
+export const MAX_LINKED_REPOSITORIES = 3;
+const linkedRepositorySchema = z.strictObject({
+  repo: z.string().trim().min(1).max(255),
+  ref: z.string().trim().min(1).max(255).optional(),
+});
+export const linkedRepositoriesSchema = z
+  .array(linkedRepositorySchema)
+  .max(MAX_LINKED_REPOSITORIES, `Link at most ${MAX_LINKED_REPOSITORIES} repositories`)
+  .refine((list) => new Set(list.map((link) => link.repo.toLowerCase())).size === list.length, "List each linked repository once");
+export type LinkedRepositories = z.infer<typeof linkedRepositoriesSchema>;
+
 const reviewShape = {
   categories: z.array(categorySchema).min(1),
   // What is reported at all.
@@ -207,6 +222,16 @@ const reviewShape = {
   agent: z.strictObject(agentShape),
   deep: z.strictObject(deepShape),
   agentFiles: z.strictObject(agentFilesShape),
+  // Read-only context from other repositories (at most three, to bound cost
+  // and latency). The dashboard saves them in Repository.linkedRepositories,
+  // not in a settings layer (load.ts adds them to the repository layer, even
+  // while it follows the global config). A list, so it replaces across
+  // layers, but the worker only reads links the dashboard has
+  // (services/linkedRepos.ts allowedLinks): .sentryward.yaml may drop or
+  // re-ref links, never add one, since the dashboard's are admin-only. It is
+  // read from the base revision, so a change cannot point its own review
+  // elsewhere.
+  linkedRepositories: linkedRepositoriesSchema,
 };
 
 export const SUMMARY_LOCATIONS = ["dynamic", "description", "comment"] as const;
@@ -602,6 +627,16 @@ export const dashboardOverrideSchema = configOverrideSchema.extend({
 });
 export type DashboardOverride = z.infer<typeof dashboardOverrideSchema>;
 
+// What a settings save accepts: dashboard settings minus the linked
+// repositories, which have their own column and endpoint so that they apply
+// while the repository follows the global config. Resolved configs sent back
+// (previews) still carry the key, so this is for saves only.
+export const LINKS_ELSEWHERE = "Set linked repositories per repository (PUT /api/repos/:id/links)";
+export const savedSettingsSchema = dashboardOverrideSchema.refine((settings) => settings.review?.linkedRepositories === undefined, {
+  message: LINKS_ELSEWHERE,
+  path: ["review", "linkedRepositories"],
+});
+
 // Folders of a monorepo with settings of their own, saved in the dashboard
 // next to the repository settings. A review uses at most one of them (see
 // directories.ts), so folders must not nest: with one inside another, a change
@@ -704,6 +739,7 @@ export const DEFAULT_CONFIG: Config = {
     agent: { maxSteps: 8, maxToolTokens: 30_000, maxSearches: 5 },
     deep: { enabled: false, autoOn: [...RISK_KINDS], specialists: [...SPECIALISTS], passes: "separate", scope: "all" },
     agentFiles: { enabled: false, maxChars: 8000 },
+    linkedRepositories: [],
   },
   // The quiet setup the Display tab offers as its Standard preset: findings
   // inline and in one summary comment with a short PR summary, without the

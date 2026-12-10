@@ -8,8 +8,14 @@ export interface ForgeRepo {
   fullPath: string;
   defaultBranch: string;
   private: boolean;
+  // GitLab's middle tier: readable by every signed-in user of the instance.
+  // `private` is true for it too; visibility tells the two apart where that
+  // matters (which linked repositories a review may quote).
+  visibility: RepoVisibility;
   webUrl: string;
 }
+
+export type RepoVisibility = "public" | "internal" | "private";
 
 export interface ChangeHead {
   headSha: string;
@@ -93,6 +99,10 @@ export interface ForgeAdapter {
   getChangeDetails(project: string, number: number): Promise<ChangeDetails>;
   // Open changes, most recently updated first.
   listOpenChanges(project: string): Promise<ChangeSummary[]>;
+  // The commit sha a branch, tag or sha names now, or null when the ref does
+  // not exist. Pins reads of a moving ref (a linked repository's default
+  // branch) to one commit, so they can go through the sha-keyed cache.
+  resolveRef(project: string, ref: string): Promise<string | null>;
   // Raw file content at a ref, or null when the file does not exist there.
   getFileAtRef(project: string, path: string, ref: string): Promise<string | null>;
   // Entries of a directory at a ref ("" is the root, see DirListing), or null

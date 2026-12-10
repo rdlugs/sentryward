@@ -40,6 +40,7 @@ import {
   SET_REPO_ENABLED,
   useBulkRepos,
   useLastReviews,
+  useRepos,
   useRemoveRepo,
   useSetRepoEnabled,
   type BulkRepoAction,
@@ -172,6 +173,32 @@ function SettingsLink({ repo }: { repo: ForgeRepo }) {
       className={cn("text-sm hover:underline", custom ? "font-medium" : "text-muted-foreground")}
     >
       {custom ? "Custom" : "Global"}
+    </Link>
+  )
+}
+
+// The repositories its reviews read as evidence, linked to where they are
+// set (Review settings, Files tab). One no longer in the workspace is muted:
+// reviews skip it with a warning.
+function LinkedRepos({ repo, known }: { repo: ForgeRepo; known: Set<string> | undefined }) {
+  const links = repo.linkedRepositories ?? []
+  if (!links.length) return <span className="text-sm text-muted-foreground">-</span>
+  const label = (link: (typeof links)[number]) => (link.ref ? `${link.repo}@${link.ref}` : link.repo)
+  return (
+    <Link
+      to={`/configuration?repo=${repo.id}&tab=files`}
+      className="block truncate text-sm hover:underline"
+      title={links.map(label).join(", ")}
+      aria-label={`Linked repositories of ${repo.fullPath}: ${links.map(label).join(", ")}`}
+    >
+      {links.map((link, i) => (
+        <span key={link.repo}>
+          {i > 0 && ", "}
+          <span className={cn(known && !known.has(link.repo.toLowerCase()) && "text-muted-foreground line-through")}>
+            {label(link)}
+          </span>
+        </span>
+      ))}
     </Link>
   )
 }
@@ -342,6 +369,12 @@ export function RepoTable({
 }) {
   const cards = useIsBelowSm()
   const lastReviews = useLastReviews()
+  // Every repository of the workspace, not just the filtered rows, to tell
+  // a link that no longer resolves. Until that list is in, nothing is struck
+  // through: the filtered rows alone would mark links to hidden repositories
+  // as gone.
+  const allRepos = useRepos()
+  const known = allRepos.data ? new Set(allRepos.data.repos.map((repo) => repo.fullPath.toLowerCase())) : undefined
   const setEnabled = useSetRepoEnabled()
   const bulk = useBulkRepos()
   const pagination = usePagination("repo")
@@ -471,6 +504,12 @@ export function RepoTable({
                       <RepoActions repo={repo} canManage={canManage} onRemove={() => setRemoving([repo])} />
                     </div>
                     <LastReviewLine repo={repo} review={lastReviewOf(repo)} />
+                    {repo.linkedRepositories?.length > 0 && (
+                      <div className="flex min-w-0 items-center gap-2 text-sm">
+                        <span className="shrink-0 text-muted-foreground">Linked:</span>
+                        <LinkedRepos repo={repo} known={known} />
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-2">
                       <SettingsLink repo={repo} />
                       <ReviewsSwitch
@@ -494,7 +533,8 @@ export function RepoTable({
     )
   }
 
-  const colSpan = COLUMNS.length + (canManage ? 2 : 1)
+  // The sortable columns, Linked, and the actions.
+  const colSpan = COLUMNS.length + (canManage ? 3 : 2)
 
   return (
     <div className="flex flex-col gap-3">
@@ -523,6 +563,7 @@ export function RepoTable({
                     onSort={(key) => setSort((current) => nextSort(current, key))}
                   />
                 ))}
+                <TableHead>Linked</TableHead>
                 <TableHead className="w-10" />
               </TableRow>
             </TableHeader>
@@ -562,6 +603,9 @@ export function RepoTable({
                       toggling={toggling.has(repo.id)}
                       onToggle={(enabled) => toggle(repo, enabled)}
                     />
+                  </TableCell>
+                  <TableCell className="max-w-48">
+                    <LinkedRepos repo={repo} known={known} />
                   </TableCell>
                   <TableCell>
                     <RepoActions repo={repo} canManage={canManage} onRemove={() => setRemoving([repo])} />

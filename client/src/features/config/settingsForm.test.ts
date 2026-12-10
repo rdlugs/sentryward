@@ -66,6 +66,7 @@ const schema: ConfigSchema = {
         scope: "all",
       },
       agentFiles: { enabled: false, maxChars: 8000 },
+      linkedRepositories: [],
     },
     output: {
       walkthrough: true,

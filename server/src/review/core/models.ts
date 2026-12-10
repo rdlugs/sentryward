@@ -165,6 +165,17 @@ export const claimSchema = z.object({
 });
 export type Claim = z.infer<typeof claimSchema>;
 
+// The code in a linked repository (review.linkedRepositories) a cross-repo
+// finding rests on. Only kept when quote appears in what the review read of
+// that file (validate/counterpart.ts), so a finding cannot cite a contract it
+// never saw.
+export const counterpartSchema = z.object({
+  repo: z.string(),
+  path: z.string(),
+  quote: z.string(),
+});
+export type Counterpart = z.infer<typeof counterpartSchema>;
+
 export const findingSchema = z.object({
   file: z.string(),
   startLine: z.number().int().positive(),
@@ -207,6 +218,9 @@ export const findingSchema = z.object({
   // What the model said the finding rests on; checked before publishing and
   // never part of the fingerprint. Absent when it named none.
   claim: claimSchema.optional(),
+  // Set on a cross-repo finding: the linked repository's code it was checked
+  // against. Not part of the fingerprint. Absent on every other finding.
+  counterpart: counterpartSchema.optional(),
   fingerprint: z.string(),
   // Fingerprints of the reports a cross-pass merge folded into this one
   // (validate/lensDedupe.ts mergeInto), never its own. Stored on the finding
@@ -472,6 +486,11 @@ export const reviewResultSchema = z.object({
   // Coding-agent instruction files the review passes were shown as guidance
   // (review.agentFiles), as repository paths. Absent when none were used.
   agentFiles: z.array(z.string()).optional(),
+  // Linked repositories (review.linkedRepositories) the review actually read,
+  // with the commit each was read at and the files read. Absent when none was.
+  linkedContext: z
+    .array(z.object({ repo: z.string(), ref: z.string(), sha: z.string(), files: z.array(z.string()) }))
+    .optional(),
   // Set when review.deep.enabled was "auto": whether the specialists ran, and
   // the selected risky areas considered by the decision. `matched` may be
   // non-empty with `ran: false` when risk fits only the general-lens plan.

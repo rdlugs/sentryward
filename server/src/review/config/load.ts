@@ -7,11 +7,13 @@ import { resolveConfig, type ResolvedConfig, type CombinedIssue } from "./resolv
 import {
   dashboardOverrideSchema,
   directorySettingsSchema,
+  linkedRepositoriesSchema,
   normalizeDirectory,
   type Config,
   type ConfigOverride,
   type DashboardOverride,
   type DirectorySetting,
+  type LinkedRepositories,
 } from "./schema.ts";
 
 export interface LoadConfigInput {
@@ -27,6 +29,9 @@ export interface LoadConfigInput {
   // The repository follows the global config, so its own settings are ignored
   // (but kept, so turning this off brings them back).
   followGlobal?: boolean;
+  // Repository.linkedRepositories: applied whether or not it follows the
+  // global config, below the repository file.
+  linkedRepositories?: unknown;
   trigger?: ConfigOverride;
   // How the folder is chosen: by the change's files, or by name (a reply
   // follows the folder its review used; the dashboard previews one). Neither
@@ -44,7 +49,16 @@ export interface LoadedConfig extends ResolvedConfig {
   warnings: string[];
 }
 
-type SavedSettings = Pick<LoadConfigInput, "globalSettings" | "repoSettings" | "directories" | "followGlobal">;
+type SavedSettings = Pick<LoadConfigInput, "globalSettings" | "repoSettings" | "directories" | "followGlobal" | "linkedRepositories">;
+
+// Settings saves refuse the key (savedSettingsSchema), so only settings
+// written before links had a column of their own can hold it: dropped, so
+// a link only ever comes from the column or the repository file.
+function withoutLinks(settings: DashboardOverride): DashboardOverride {
+  if (settings.review?.linkedRepositories === undefined) return settings;
+  const { linkedRepositories: _links, ...review } = settings.review;
+  return { ...settings, review };
+}
 
 // Saved settings were valid when written; a schema change since then must
 // not take every review of the repository down with it.
@@ -52,7 +66,7 @@ function savedLayers(input: SavedSettings, warnings: string[]) {
   function saved(value: unknown, label: string): DashboardOverride | undefined {
     if (value === undefined) return undefined;
     const parsed = dashboardOverrideSchema.safeParse(value);
-    if (parsed.success) return parsed.data;
+    if (parsed.success) return withoutLinks(parsed.data);
     warnings.push(`Saved ${label} settings are no longer valid and were ignored`);
     return undefined;
   }
@@ -61,12 +75,24 @@ function savedLayers(input: SavedSettings, warnings: string[]) {
   let directories: DirectorySetting[] = [];
   if (!input.followGlobal && input.directories !== undefined) {
     const parsed = directorySettingsSchema.safeParse(input.directories);
-    if (parsed.success) directories = parsed.data;
+    if (parsed.success) directories = parsed.data.map((dir) => ({ ...dir, settings: withoutLinks(dir.settings) }));
     else warnings.push("Saved folder settings are no longer valid and were ignored");
   }
+  // Links apply whether or not the repository follows the global config, so
+  // they join its layer even when the rest of it is left out.
+  let links: LinkedRepositories = [];
+  if (input.linkedRepositories !== undefined) {
+    const parsed = linkedRepositoriesSchema.safeParse(input.linkedRepositories);
+    if (parsed.success) links = parsed.data;
+    else warnings.push("Saved linked repositories are no longer valid and were ignored");
+  }
+  const own = input.followGlobal ? undefined : saved(input.repoSettings, "repository");
+  const repoSettings: DashboardOverride | undefined = links.length
+    ? { ...own, review: { ...own?.review, linkedRepositories: links } }
+    : own;
   return {
     global: saved(input.globalSettings, "global"),
-    repoSettings: input.followGlobal ? undefined : saved(input.repoSettings, "repository"),
+    repoSettings,
     directories,
   };
 }

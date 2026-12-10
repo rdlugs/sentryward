@@ -65,6 +65,8 @@ interface GhRepo {
   full_name: string;
   default_branch: string;
   private: boolean;
+  // Enterprise repositories can be "internal"; older servers omit the field.
+  visibility?: "public" | "internal" | "private";
   html_url: string;
 }
 
@@ -194,6 +196,7 @@ function toRepo(repo: GhRepo): ForgeRepo {
     fullPath: repo.full_name,
     defaultBranch: repo.default_branch,
     private: repo.private,
+    visibility: repo.visibility ?? (repo.private ? "private" : "public"),
     webUrl: repo.html_url,
   };
 }
@@ -465,6 +468,20 @@ export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
       webUrl: pull.html_url,
       updatedAt: pull.updated_at,
     }));
+  }
+
+  // The sha media type answers with the bare sha instead of the whole commit.
+  async resolveRef(project: string, ref: string): Promise<string | null> {
+    try {
+      const res = await this.http.request(`${repoApiPath(project)}/commits/${encodeURIComponent(ref)}`, {
+        headers: { Accept: "application/vnd.github.sha" },
+      });
+      return (await res.text()).trim() || null;
+    } catch (err) {
+      // GitHub answers an unknown ref with 422, an unknown repository with 404.
+      if (isNotFound(err) || (err instanceof ForgeError && err.status === 422)) return null;
+      throw err;
+    }
   }
 
   async getFileAtRef(project: string, path: string, ref: string): Promise<string | null> {

@@ -257,7 +257,7 @@ describe("GitHubAdapter", () => {
       },
     ]);
     expect(await gh.listRepos()).toEqual([
-      { externalId: "9", fullPath: "acme/web", defaultBranch: "main", private: true, webUrl: "u" },
+      { externalId: "9", fullPath: "acme/web", defaultBranch: "main", private: true, visibility: "private", webUrl: "u" },
     ]);
   });
 
@@ -271,7 +271,7 @@ describe("GitHubAdapter", () => {
     const gh = new GitHubAdapter({ host: "ghe.acme.com", token: async () => "tok", repoSource: "user", fetch: stub.fetch });
 
     expect(await gh.listRepos()).toEqual([
-      { externalId: "9", fullPath: "acme/web", defaultBranch: "main", private: false, webUrl: "u" },
+      { externalId: "9", fullPath: "acme/web", defaultBranch: "main", private: false, visibility: "public", webUrl: "u" },
     ]);
     expect(stub.calls[0]!.url).toMatch(/^https:\/\/ghe\.acme\.com\/api\/v3\/user\/repos/);
   });

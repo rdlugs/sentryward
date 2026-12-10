@@ -1,6 +1,6 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/lib/api"
-import type { ConfigOverride } from "@/features/config/api"
+import type { ConfigOverride, LinkedRepository } from "@/features/config/api"
 import { NOTIFICATIONS_KEY } from "@/features/notifications/api"
 import type { JobStatus, Provider, Verdict } from "@/features/reviews/types"
 
@@ -82,6 +82,10 @@ export interface ForgeRepo {
   directories: DirectorySetting[]
   // Ignore `settings` and `directories` and use the global config.
   followGlobal: boolean
+  // Other repositories of the workspace its reviews read as evidence. Saved
+  // on their own (PUT /repos/:id/links) and applied whether or not the
+  // repository follows the global config.
+  linkedRepositories: LinkedRepository[]
   // The saved order the Repositories tab shows when no column is sorted;
   // null sorts last, by path.
   position: number | null
@@ -108,7 +112,7 @@ export function byPosition(a: ForgeRepo, b: ForgeRepo) {
 
 // A repository the forge account can see; id is null until it is added.
 export interface AvailableRepo
-  extends Omit<ForgeRepo, "id" | "connectionId" | "account" | "followGlobal" | "position"> {
+  extends Omit<ForgeRepo, "id" | "connectionId" | "account" | "followGlobal" | "position" | "linkedRepositories"> {
   id: string | null
   private: boolean
 }

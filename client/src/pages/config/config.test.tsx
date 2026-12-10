@@ -45,6 +45,7 @@ const effective = {
     agent: { maxSteps: 8, maxToolTokens: 30000, maxSearches: 5 },
     deep: { enabled: false, autoOn: ["auth", "database", "api"], specialists: ["naming", "tests"], passes: "separate", scope: "all" },
     agentFiles: { enabled: false, maxChars: 8000 },
+    linkedRepositories: [],
   },
   // The server's quiet defaults (DEFAULT_CONFIG in server/src/review/config/schema.ts).
   output: {
@@ -140,6 +141,7 @@ const repo = (id: string, fullPath: string, extra: Record<string, unknown> = {})
   settings: {},
   settingsRevision: `${id}-rev`,
   followGlobal: true,
+  linkedRepositories: [],
   ...extra,
 })
 
@@ -1217,6 +1219,87 @@ describe("Configuration page", { timeout: 20_000 }, () => {
     // Back to what the global config gives, not the saved override.
     expect(walkthrough).toBeChecked()
     expect(screen.getByRole("button", { name: "Save settings" })).toBeEnabled()
+  })
+
+  it("links other repositories on the Files tab, saved on their own while following the global config", async () => {
+    let put: unknown
+    const repos = [
+      repo("r1", "team/web"),
+      repo("r2", "team/api"),
+      repo("r3", "team/shared"),
+      repo("r4", "team/billing"),
+      repo("r5", "team/auth"),
+    ]
+    mockApi(
+      globalRoutes({
+        "GET /api/repos": { repos },
+        "GET /api/repos/r1/config": { ref: "main", repoFile: null, warnings: [], config: effective, sources: {} },
+        "PUT /api/repos/r1/links": (init?: RequestInit) => {
+          put = JSON.parse(String(init?.body))
+          return jsonResponse(200, { repo: repos[0] })
+        },
+      }),
+    )
+    renderWithProviders(<App />, { route: "/configuration?repo=r1&tab=files" })
+
+    expect(await screen.findByText("Linked repositories", { selector: "[data-slot=card-title]" })).toBeInTheDocument()
+    // Following the global config disables the settings form, not the links.
+    expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled()
+    const add = screen.getByRole("button", { name: "Link a repository" })
+    expect(add).toBeEnabled()
+    await userEvent.click(add)
+    await userEvent.click(screen.getByRole("combobox", { name: "Linked repository 1" }))
+    // The repository itself is not offered.
+    expect(screen.queryByRole("option", { name: /^team\/web/ })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("option", { name: /^team\/api/ }))
+    await userEvent.type(screen.getByRole("textbox", { name: "Ref of linked repository 1" }), "release")
+    await userEvent.click(add)
+    await userEvent.click(screen.getByRole("combobox", { name: "Linked repository 2" }))
+    // One already linked is not offered again.
+    expect(screen.queryByRole("option", { name: /^team\/api/ })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("option", { name: /^team\/shared/ }))
+    await userEvent.click(add)
+    expect(add).toBeDisabled()
+    // A row left without a repository is not saved.
+    await userEvent.click(screen.getByRole("button", { name: "Save links" }))
+
+    await waitFor(() => expect(put).toEqual({ links: [{ repo: "team/api", ref: "release" }, { repo: "team/shared" }] }))
+  })
+
+  it("shows the server's reason a link was refused, and the repository file's list when it sets one", async () => {
+    const repos = [repo("r1", "team/web", { linkedRepositories: [{ repo: "team/gone" }] }), repo("r2", "team/api")]
+    const fromFile = { ...effective, review: { ...effective.review, linkedRepositories: [{ repo: "team/api" }] } }
+    mockApi(
+      globalRoutes({
+        "GET /api/repos": { repos },
+        "GET /api/repos/r1/config": {
+          ref: "main",
+          repoFile: ".sentryward.yaml",
+          warnings: [],
+          config: fromFile,
+          sources: { "review.linkedRepositories": "repoFile" },
+        },
+        "PUT /api/repos/r1/links": () =>
+          jsonResponse(400, { message: "Validation failed", errors: { links: ["team/gone is not a repository of this workspace"] } }),
+      }),
+    )
+    renderWithProviders(<App />, { route: "/configuration?repo=r1&tab=files" })
+
+    expect(await screen.findByText(/so reviews use the file's links: team\/api/)).toBeInTheDocument()
+    expect(screen.getByText(/The file can only narrow the links below/)).toBeInTheDocument()
+    await userEvent.type(screen.getByRole("textbox", { name: "Ref of linked repository 1" }), "main")
+    await userEvent.click(screen.getByRole("button", { name: "Save links" }))
+    expect(await screen.findByText("team/gone is not a repository of this workspace")).toBeInTheDocument()
+  })
+
+  it("keeps linked repositories off the global config and the other tabs", async () => {
+    mockApi(globalRoutes({ "GET /api/repos": { repos: [repo("r1", "team/web")] } }))
+    renderWithProviders(<App />, { route: "/configuration?tab=files" })
+
+    expect(await screen.findByText(/how a large change is split/)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Link a repository" })).not.toBeInTheDocument()
+    await openTab("Finding Types")
+    expect(screen.queryByRole("button", { name: "Link a repository" })).not.toBeInTheDocument()
   })
 
   // A repository's empty approval list replaces the global one; saving the

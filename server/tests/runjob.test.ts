@@ -162,6 +162,10 @@ function deps(
     onApproval?: () => Promise<void>;
     // Directory listings by "<ref>:<path>"; recorded as "dir:<ref>:<path>".
     dirs?: Record<string, string[]>;
+    // Code search answers by "<project>:<term>"; none means no matches.
+    search?: Record<string, string[]>;
+    // Private repositories by external id; any other is public.
+    privateRepos?: string[];
   } = {},
 ) {
   let summaryOnForge = options.summaryOnForge ?? false;
@@ -231,9 +235,19 @@ function deps(
       reads.push(`${ref}:${path}`);
       return files[`${ref}:${path}`] ?? null;
     },
-    searchCode: async (_p: string, term: string) => {
+    searchCode: async (project: string, term: string) => {
       reads.push(`code:${term}`);
-      return [];
+      return options.search?.[`${project}:${term}`] ?? [];
+    },
+    getRepo: async (externalId: string) => {
+      reads.push(`repo:${externalId}`);
+      const isPrivate = options.privateRepos?.includes(externalId) ?? false;
+      return { externalId, fullPath: externalId, defaultBranch: "main", private: isPrivate, visibility: isPrivate ? ("private" as const) : ("public" as const), webUrl: "" };
+    },
+    // Every ref pins to "linkedsha": only linked repositories resolve one.
+    resolveRef: async (project: string, ref: string) => {
+      reads.push(`resolve:${project}@${ref}`);
+      return "linkedsha";
     },
     listDirAtRef: async (_p: string, path: string, ref: string) => {
       reads.push(`dir:${ref}:${path}`);
@@ -3137,5 +3151,111 @@ describe("trial runs", () => {
     await prisma.reviewJob.create({ data: { repositoryId, number: 7, headSha: "h7", trigger: "manual", trial: true, status: "completed" } });
     const hook = await enqueueFromWebhook({ repositoryId, number: 7, headSha: "h7", trigger: "webhook", event: "open" });
     expect(hook.queued).toBe(true);
+  });
+});
+
+describe("runJob with linked repositories", () => {
+  const frontendPatch = [
+    "@@ -1,1 +1,2 @@",
+    " const x = 1;",
+    '+const isNotApproved = error.response?.data?.error === "INTEGRATION_NOT_APPROVED";',
+  ].join("\n");
+  const quote = 'res.status(400).json({ message: "INTEGRATION_NOT_APPROVED" });';
+
+  it("reads a linked repository of the workspace as evidence, and posts only on the change", async () => {
+    const repo = await prisma.repository.findUniqueOrThrow({ where: { id: repositoryId } });
+    await prisma.repository.create({
+      data: { connectionId: repo.connectionId, provider: "github", host: "github.com", fullPath: "acme/backend-api", externalId: "2", defaultBranch: "main" },
+    });
+    await prisma.repository.update({
+      where: { id: repositoryId },
+      // Applied while it follows the global config: links have their own column.
+      data: { followGlobal: true, linkedRepositories: [{ repo: "acme/backend-api" }, { repo: "acme/unknown" }] },
+    });
+    const job = await claimedJob();
+    const finding = {
+      ...modelFinding({ startLine: 2, endLine: 2, title: "Reads error, backend sends message" }),
+      counterpart: { repo: "acme/backend-api", path: "src/api/response.ts", quote },
+    };
+    const { runDeps, reads, published, model } = deps(
+      { "linkedsha:src/api/response.ts": `export function sendError(res) {\n  ${quote}\n}\n` },
+      { code_review: { findings: [finding] }, walkthrough: WALKTHROUGH },
+      undefined,
+      {
+        files: [{ path: "src/app.ts", changeType: "modified", patch: frontendPatch }],
+        search: { "acme/backend-api:INTEGRATION_NOT_APPROVED": ["src/api/response.ts"] },
+      },
+    );
+
+    await runJob(job, runDeps);
+
+    const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+    expect(stored.status).toBe("completed");
+    const result = stored.result as ReviewResult;
+    expect(reads).toContain("resolve:acme/backend-api@main");
+    expect(reads).toContain("linkedsha:src/api/response.ts");
+    expect(result.linkedContext).toEqual([{ repo: "acme/backend-api", ref: "main", sha: "linkedsha", files: ["src/api/response.ts"] }]);
+    expect(result.warnings).toContain("Linked repository acme/unknown is not connected to this workspace and was not read");
+    expect(result.findings).toEqual([expect.objectContaining({ file: "src/app.ts", counterpart: finding.counterpart })]);
+    expect(model.requests.find((r) => r.schemaName === "code_review")!.prompt).toContain("acme/backend-api@main");
+    expect(published.inline.map((comment) => comment.startLine)).toEqual([2]);
+    expect(published.summaries.at(-1)).toContain("**🔗 Additional context used:** `acme/backend-api@main`");
+  });
+
+  it("reads only dashboard links, and no private link from a public repository", async () => {
+    const repo = await prisma.repository.findUniqueOrThrow({ where: { id: repositoryId } });
+    for (const [fullPath, externalId] of [["acme/backend-api", "2"], ["acme/secrets", "3"], ["acme/extra", "4"]] as const) {
+      await prisma.repository.create({
+        data: { connectionId: repo.connectionId, provider: "github", host: "github.com", fullPath, externalId, defaultBranch: "main" },
+      });
+    }
+    await prisma.repository.update({
+      where: { id: repositoryId },
+      data: { linkedRepositories: [{ repo: "acme/backend-api" }, { repo: "acme/secrets" }] },
+    });
+    const job = await claimedJob();
+    // The file narrows backend-api to a ref, keeps secrets, and tries to add extra.
+    const repoFile = "review:\n  linked_repositories:\n    - repo: acme/backend-api\n      ref: release\n    - repo: acme/secrets\n    - repo: acme/extra\n";
+    const { runDeps, reads } = deps(
+      { "base:.sentryward.yaml": repoFile },
+      { code_review: { findings: [] }, walkthrough: WALKTHROUGH },
+      undefined,
+      { files: [{ path: "src/app.ts", changeType: "modified", patch: frontendPatch }], privateRepos: ["3"] },
+    );
+
+    await runJob(job, runDeps);
+
+    const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+    const result = stored.result as ReviewResult;
+    expect(reads).toContain("resolve:acme/backend-api@release");
+    expect(reads).not.toContain("resolve:acme/secrets@main");
+    expect(reads).not.toContain("resolve:acme/extra@main");
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        "Linked repository acme/extra is not linked in the dashboard; .sentryward.yaml can only narrow linked repositories",
+        "Linked repository acme/secrets is private and the reviewed repository is public, so it was not read",
+      ]),
+    );
+  });
+  it("resolves no link when neither gathered context nor tools could read it", async () => {
+    const repo = await prisma.repository.findUniqueOrThrow({ where: { id: repositoryId } });
+    await prisma.repository.create({
+      data: { connectionId: repo.connectionId, provider: "github", host: "github.com", fullPath: "acme/backend-api", externalId: "2", defaultBranch: "main" },
+    });
+    await prisma.repository.update({ where: { id: repositoryId }, data: { linkedRepositories: [{ repo: "acme/backend-api" }] } });
+    const job = await claimedJob();
+    const { runDeps, reads, model } = deps(
+      { "base:.sentryward.yaml": "review:\n  file_context: false\n" },
+      { code_review: { findings: [] }, walkthrough: WALKTHROUGH },
+      undefined,
+      { files: [{ path: "src/app.ts", changeType: "modified", patch: frontendPatch }] },
+    );
+
+    await runJob(job, runDeps);
+
+    const result = (await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } })).result as ReviewResult;
+    expect(reads.filter((read) => read.startsWith("repo:") || read.startsWith("resolve:"))).toEqual([]);
+    expect(result.warnings).toContain("Linked repositories were not read: they need review.file_context on, or agentic context");
+    expect(model.requests.find((r) => r.schemaName === "code_review")!.prompt).not.toContain("acme/backend-api");
   });
 });

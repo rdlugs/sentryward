@@ -10,6 +10,28 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Linked repositories: `review.linked_repositories` (a repository's Files tab
+  in Review settings, or `.sentryward.yaml`) lets a review read up to three other
+  repositories of the same workspace as read-only context, at their default
+  branch or a given ref, pinned to one commit per review. Static passes are
+  shown the linked code that mentions the error codes, routes and names the
+  change adds; agentic passes get `read_linked_file`, `search_linked_repo` and
+  `list_linked_dir`. Findings stay on the change: a cross-repo finding carries
+  the linked code it rests on, is marked `[cross-repo]`, and is dropped
+  (`counterpart_unproven`) unless that code was actually read. The summary
+  gains an "Additional context used" line and the review sidebar a "Linked
+  repos" row, only when a linked repository was read. A link resolves only to
+  a repository already added to the workspace; anything else is skipped with a
+  warning. `.sentryward.yaml` can only narrow the dashboard's links (drop one or
+  change its ref), and a public repository never reads a private linked
+  repository, since findings quote linked code. Dashboard links are stored per repository (new
+  `repositories.linked_repositories` column, set with
+  `PUT /api/repos/:id/links`) and apply while the repository follows the
+  global config; there are no global or folder links, and settings saves
+  refuse the key. The Repositories page gains a Linked column, and removing a
+  repository drops it from other repositories' links. Forge adapters gain `resolveRef`, and
+  eval cases can declare `linked` repositories (new case
+  `ts-cross-repo-error-field`).
 - Bulk ignore on the Findings tab: tick findings (or the whole page) and
   ignore them in one go with a single reason and note, via the new
   `POST /api/findings/bulk`. Already ignored findings have no checkbox, and
@@ -66,6 +88,24 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Fixed
 
+- Linked repositories hardening:
+  - A cross-repo finding's quote must now be at least 12 characters, name
+    something, and appear within one continuous block of lines its own pass
+    read. Static context is checked per pass, not pooled across passes.
+  - Quotes are cut to 12 lines (1200 characters) before they are published.
+  - Counterpart paths given as `./src/x.ts` or `/src/x.ts` are normalized.
+  - Visibility is now ranked public < internal < private: a GitLab internal
+    project no longer reads private linked repositories, and a link whose
+    visibility cannot be checked is skipped. Forge repositories gain a
+    `visibility` field.
+  - Links are not resolved, or listed in prompts, when neither
+    `review.file_context` nor agentic context could read them.
+  - Linked code searches share the forge-call limit with caller tracing and
+    run after it.
+  - `GET /api/repos/:id/config` returns only the links reviews use (the
+    repository file can only narrow the dashboard's links) and warns about
+    the ones the file adds. The Files tab says so, and the Repositories page
+    no longer strikes through links before the repository list loads.
 - Reset to defaults on the Configuration page now asks for confirmation before saving (#341).
 - Audit log list and export `to=YYYY-MM-DD` filters now include the entire specified day instead of cutting off at midnight UTC (#331).
 - `GET /api/connections/:id`, `GET /api/connections/:id/status` and

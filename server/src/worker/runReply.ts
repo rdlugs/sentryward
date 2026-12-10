@@ -105,6 +105,7 @@ export async function runReply(
     directories: repo.directories,
     directory: typeof directory === "string" ? directory : null,
     followGlobal: repo.followGlobal,
+    linkedRepositories: repo.linkedRepositories,
   });
   if (!config.triggers.replies) {
     await finishReply(reply.id, { status: "skipped", error: "Replies are turned off for this repository" });

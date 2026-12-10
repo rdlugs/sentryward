@@ -5,6 +5,7 @@ import type { AgentFile } from "../context/agentFiles.ts";
 import { chunkCacheKey, lensModelPurpose, type Lens } from "./lenses.ts";
 import { reviewLensPrompt, reviewSystemPrompt, reviewUserPrompt, type ManifestEntry } from "./prompt.ts";
 import { callUsage, failedUsage, type Generate, generateWithFallback, modelChain } from "./providers.ts";
+import type { LinkedSource } from "../context/linked.ts";
 import { repairReviewOutput, reviewOutputSchemaFor, type ModelFinding } from "./schemas.ts";
 
 export interface ChunkReview {
@@ -34,16 +35,19 @@ export async function reviewChunk(
     // Whether this review has grouped specialist passes, so every pass asks
     // for the lens field (schemas.ts reviewOutputSchemaFor).
     lensField?: boolean;
+    // The review's linked repositories: listed in the prompt, and the
+    // counterpart field asked for, when there are any.
+    linked?: LinkedSource[];
   } = {},
 ): Promise<ChunkReview> {
   const cachePrefix = options.cachePrefix ?? false;
   const response = await generateWithFallback(generate, modelChain(config.llm, lensModelPurpose(lens)), {
     system: reviewSystemPrompt(config),
-    prompt: reviewUserPrompt(changeSet, chunk, totalChunks, config, rejected, manifest, focus, agentFiles),
+    prompt: reviewUserPrompt(changeSet, chunk, totalChunks, config, rejected, manifest, focus, agentFiles, options.linked),
     promptSuffix: reviewLensPrompt(config, lens),
     cachePrefix,
     ...(cachePrefix ? { cacheKey: chunkCacheKey(changeSet, chunk.index) } : {}),
-    schema: reviewOutputSchemaFor(config, options.lensField),
+    schema: reviewOutputSchemaFor(config, options.lensField, !!options.linked?.length),
     schemaName: "code_review",
     repair: repairReviewOutput,
     temperature: config.llm.temperature,

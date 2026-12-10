@@ -1,0 +1,19 @@
+diff --git a/src/integrations/connect.ts b/src/integrations/connect.ts
+index 67f749b..5c41f6c 100644
+--- a/src/integrations/connect.ts
++++ b/src/integrations/connect.ts
+@@ -1,10 +1,12 @@
+ import axios from "axios";
+ 
+-export async function connectIntegration(id: string): Promise<"connected" | "failed"> {
++export async function connectIntegration(id: string): Promise<"connected" | "pending_approval" | "failed"> {
+   try {
+     await axios.post(`/api/integrations/${id}/connect`);
+     return "connected";
+-  } catch {
++  } catch (error) {
++    const isNotApproved = axios.isAxiosError(error) && error.response?.data?.error === "INTEGRATION_NOT_APPROVED";
++    if (isNotApproved) return "pending_approval";
+     return "failed";
+   }
+ }

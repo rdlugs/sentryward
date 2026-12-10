@@ -6,7 +6,7 @@ import type { GenerateAgentic } from "../src/review/llm/agentic.ts";
 import type { Generate } from "../src/review/llm/providers.ts";
 import type { ThinkingLevel } from "../src/review/llm/thinking.ts";
 import { runReview } from "../src/review/pipeline.ts";
-import { caseContext } from "./context.ts";
+import { caseContext, caseLinked } from "./context.ts";
 import type { EvalCase, Expected } from "./corpus.ts";
 import { scoreCase, summarize, type CaseScore, type MatchOptions, type Totals } from "./match.ts";
 import { costOf, type Price } from "./pricing.ts";
@@ -181,6 +181,7 @@ export async function evaluateCase(evalCase: EvalCase, models: EvalModels, optio
       {
         generate: models.generate,
         context: caseContext(evalCase.dir),
+        ...(evalCase.linked.length ? { linked: caseLinked(evalCase.dir, evalCase.linked) } : {}),
         ...(models.generateAgentic ? { generateAgentic: models.generateAgentic } : {}),
       },
     );

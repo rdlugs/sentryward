@@ -32,7 +32,7 @@ import {
   type GenerateAgentic,
 } from "../review/llm/agentic.ts";
 import type { WalkthroughIssues } from "../review/llm/walkthrough.ts";
-import { runReview } from "../review/pipeline.ts";
+import { LINKS_UNREAD_WARNING, runReview } from "../review/pipeline.ts";
 import { verifies } from "../review/validate/verify.ts";
 import { publishes, publishReview, resolvesThreads, type Publication } from "../review/publish/publisher.ts";
 import { pendingStatus } from "../review/publish/status.ts";
@@ -40,6 +40,8 @@ import { summarize } from "../review/render/json.ts";
 import { cancelledMarkdown, progressMarkdown } from "../review/render/progress.ts";
 import { recordChangeStateQuietly } from "../services/backlog.ts";
 import { adapterForConnection, type Forge } from "../services/forge.ts";
+import { allowedLinks, resolveLinkedRepos } from "../services/linkedRepos.ts";
+import type { LinkedSource } from "../review/context/linked.ts";
 import {
   CREDENTIALS_REJECTED_REASON,
   credentialsRefused,
@@ -321,6 +323,7 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
     repoSettings: repo.settings,
     directories: repo.directories,
     followGlobal: repo.followGlobal,
+    linkedRepositories: repo.linkedRepositories,
   };
   // The repository file can only be read once the change is known, so the
   // first reads go by the dashboard settings alone. The folder is not known
@@ -779,6 +782,39 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
       agentFiles = loadedFiles.files;
       warnings.push(...loadedFiles.warnings);
     }
+    // Other repositories of the workspace, read as evidence at a commit pinned
+    // now. Resolved through the workspace's own repository list, each with
+    // its own connection, so a link reaches nothing the workspace has not
+    // added. Inside the try for the same reasons as the agent files.
+    let linked: LinkedSource[] = [];
+    // .sentryward.yaml can only narrow the dashboard's (admin-set) links.
+    const allowed = allowedLinks(config.review.linkedRepositories, repo.linkedRepositories);
+    warnings.push(...allowed.warnings);
+    // Links reach a pass only through gathered context or the agentic tools:
+    // with neither, they are not resolved at all (each costs forge calls).
+    const linksReadable = config.review.context === "agentic" || config.review.fileContext;
+    if (allowed.links.length && !linksReadable) {
+      warnings.push(LINKS_UNREAD_WARNING);
+    } else if (allowed.links.length) {
+      // Linked code is quoted into comments on this repository, so its
+      // visibility decides which links may be read. Unknown counts as public:
+      // non-public links are then skipped rather than risked.
+      const reviewedVisibility = await forge.getRepo(repo.externalId).then(
+        (found) => found.visibility,
+        () => "public" as const,
+      );
+      const resolved = await resolveLinkedRepos({
+        workspaceId: repo.connection.workspaceId,
+        repositoryId: repo.id,
+        links: allowed.links,
+        reviewedVisibility,
+        adapterFor: deps.adapterFor,
+        cache: fileCache,
+        signal: watch.signal,
+      });
+      linked = resolved.links;
+      warnings.push(...resolved.warnings);
+    }
 
     result = await runReview(
       {
@@ -798,6 +834,7 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
         context,
         onProgress: progress.set,
         ...(generateAgentic ? { generateAgentic: abortableGenerateAgentic(generateAgentic, watch.signal) } : {}),
+        ...(linked.length ? { linked } : {}),
       },
     );
   } finally {

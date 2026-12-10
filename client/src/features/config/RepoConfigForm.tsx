@@ -9,6 +9,7 @@ import { useUnsavedChanges } from "@/hooks/use-unsaved-changes"
 import { ApiError } from "@/lib/api"
 import type { ForgeRepo } from "@/features/forge/api"
 import { useApiKeys } from "@/features/llm-connections/api"
+import { LinkedRepositoriesSection } from "./LinkedRepositoriesSection"
 import { useGlobalConfig, useRepoConfig, useRulePatternErrors, useSaveRepoSettings, useSetFollowGlobal } from "./api"
 import { ConfigFields } from "./ConfigFields"
 import { SaveBar } from "./SaveBar"
@@ -141,6 +142,16 @@ export function RepoConfigForm(props: {
         rulePatternErrors={patternErrors}
         disabled={repo.followGlobal}
         guidanceLabel="Repository guidance"
+        tabExtras={{
+          files: (
+            <LinkedRepositoriesSection
+              key={`${repo.id}:${JSON.stringify(repo.linkedRepositories)}`}
+              repo={repo}
+              sources={resolved.data?.sources}
+              effective={resolved.data?.config.review.linkedRepositories}
+            />
+          ),
+        }}
         notices={notices}
         footer={
           <SaveBar dirty={dirty} onDiscard={discard} disabled={save.isPending}>

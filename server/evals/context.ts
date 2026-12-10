@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import type { ContextSource } from "../src/review/context/gather.ts";
+import type { LinkedSource } from "../src/review/context/linked.ts";
 
 function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -14,6 +15,16 @@ function walk(dir: string): string[] {
 export function caseContext(caseDir: string): ContextSource | undefined {
   const root = resolve(caseDir, "after");
   if (!existsSync(root)) return undefined;
+  return treeSource(root);
+}
+
+// A case's linked/<name>/ trees, standing in for the linked repositories at
+// their ref. The sha is synthetic: nothing is cached or published.
+export function caseLinked(caseDir: string, linked: { name: string; ref: string }[]): LinkedSource[] {
+  return linked.map(({ name, ref }) => ({ name, ref, sha: `linked-${ref}`, source: treeSource(resolve(caseDir, "linked", name)) }));
+}
+
+function treeSource(root: string): ContextSource {
   const files = walk(root).map((path) => relative(root, path).split(sep).join("/"));
 
   return {

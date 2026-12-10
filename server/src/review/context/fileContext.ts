@@ -1,5 +1,6 @@
 import type { ChangedFile, Hunk } from "../core/models.ts";
 import { estimateTokens } from "./budget.ts";
+import type { LinkedRead } from "./linked.ts";
 
 // Read-only code around the diff, taken from the new version of a file. It
 // never carries diff markers, so the line-number contract of the diff holds
@@ -17,11 +18,15 @@ export interface ContextBlock {
   priority: number;
   text: string;
   tokens: number;
+  // Set on a block from a linked repository: what it shows, recorded as
+  // evidence only if the block makes it into a pass.
+  linked?: LinkedRead;
 }
 
-// Callers more than one hop from the change go last: they explain impact but
-// are the furthest from the lines under review.
-export const CONTEXT_PRIORITY = { scope: 0, imports: 1, definition: 2, callers: 3, indirectCallers: 4 } as const;
+// Callers more than one hop from the change go last among its own code: they
+// explain impact but are the furthest from the lines under review. Linked
+// repositories rank with them: configured on purpose, but outside the change.
+export const CONTEXT_PRIORITY = { scope: 0, imports: 1, definition: 2, callers: 3, indirectCallers: 4, linked: 4 } as const;
 
 // Generated or vendored files this large say little per token.
 export const MAX_CONTEXT_FILE_CHARS = 400_000;
