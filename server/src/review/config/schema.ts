@@ -226,8 +226,11 @@ const reviewShape = {
   // and latency). The dashboard saves them in Repository.linkedRepositories,
   // not in a settings layer (load.ts adds them to the repository layer, even
   // while it follows the global config). A list, so it replaces across
-  // layers: .sentryward.yaml may add, drop or re-ref links, but it is read
-  // from the base revision, so a change cannot point its own review elsewhere.
+  // layers, but the worker only reads links the dashboard has
+  // (services/linkedRepos.ts allowedLinks): .sentryward.yaml may drop or
+  // re-ref links, never add one, since the dashboard's are admin-only. It is
+  // read from the base revision, so a change cannot point its own review
+  // elsewhere.
   linkedRepositories: linkedRepositoriesSchema,
 };
 

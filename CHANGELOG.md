@@ -22,7 +22,9 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   gains an "Additional context used" line and the review sidebar a "Linked
   repos" row, only when a linked repository was read. A link resolves only to
   a repository already added to the workspace; anything else is skipped with a
-  warning. Dashboard links are stored per repository (new
+  warning. `.sentryward.yaml` can only narrow the dashboard's links (drop one or
+  change its ref), and a public repository never reads a private linked
+  repository, since findings quote linked code. Dashboard links are stored per repository (new
   `repositories.linked_repositories` column, set with
   `PUT /api/repos/:id/links`) and apply while the repository follows the
   global config; there are no global or folder links, and settings saves

@@ -40,7 +40,7 @@ import { summarize } from "../review/render/json.ts";
 import { cancelledMarkdown, progressMarkdown } from "../review/render/progress.ts";
 import { recordChangeStateQuietly } from "../services/backlog.ts";
 import { adapterForConnection, type Forge } from "../services/forge.ts";
-import { resolveLinkedRepos } from "../services/linkedRepos.ts";
+import { allowedLinks, resolveLinkedRepos } from "../services/linkedRepos.ts";
 import type { LinkedSource } from "../review/context/linked.ts";
 import {
   CREDENTIALS_REJECTED_REASON,
@@ -787,11 +787,22 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
     // its own connection, so a link reaches nothing the workspace has not
     // added. Inside the try for the same reasons as the agent files.
     let linked: LinkedSource[] = [];
-    if (config.review.linkedRepositories.length) {
+    // .sentryward.yaml can only narrow the dashboard's (admin-set) links.
+    const allowed = allowedLinks(config.review.linkedRepositories, repo.linkedRepositories);
+    warnings.push(...allowed.warnings);
+    if (allowed.links.length) {
+      // Linked code is quoted into comments on this repository, so its
+      // visibility decides which links may be read. Unknown counts as public:
+      // private links are then skipped rather than risked.
+      const reviewedPrivate = await forge.getRepo(repo.externalId).then(
+        (found) => found.private,
+        () => false,
+      );
       const resolved = await resolveLinkedRepos({
         workspaceId: repo.connection.workspaceId,
         repositoryId: repo.id,
-        links: config.review.linkedRepositories,
+        links: allowed.links,
+        reviewedPrivate,
         adapterFor: deps.adapterFor,
         cache: fileCache,
         signal: watch.signal,

@@ -1893,8 +1893,16 @@ review:
   the workspace (enabled or not), read with that repository's own connection.
   A link to anything else, to the repository itself, or to one whose access was
   lost is skipped with a warning. The repository file, read from the base
-  revision like the rest of it, may add, drop or re-ref links: its list
-  replaces the dashboard's, as lists do, and the Files tab says when it does.
+  revision like the rest of it, can only **narrow** the dashboard's links: its
+  list replaces the dashboard's, as lists do, so it may drop a link or read it
+  at another `ref`, but a repository it names that the dashboard does not link
+  is skipped with a warning (dashboard links are admin-only, and anyone who
+  can push to the base branch writes the file).
+- **Visibility:** findings quote linked code into comments on the reviewed
+  repository, so a public repository never reads a private (or internal) link.
+  Each review asks the forge for both repositories' visibility; a private link
+  from a public repository, or one whose visibility cannot be read, is skipped
+  with a warning.
 - **Pinned:** each link's ref is resolved to a commit when the review starts,
   and every read uses that commit (cached like other reads).
 - **How it is read:** with [gathered context](#review-configuration) on

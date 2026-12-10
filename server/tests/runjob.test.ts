@@ -164,6 +164,8 @@ function deps(
     dirs?: Record<string, string[]>;
     // Code search answers by "<project>:<term>"; none means no matches.
     search?: Record<string, string[]>;
+    // Private repositories by external id; any other is public.
+    privateRepos?: string[];
   } = {},
 ) {
   let summaryOnForge = options.summaryOnForge ?? false;
@@ -236,6 +238,10 @@ function deps(
     searchCode: async (project: string, term: string) => {
       reads.push(`code:${term}`);
       return options.search?.[`${project}:${term}`] ?? [];
+    },
+    getRepo: async (externalId: string) => {
+      reads.push(`repo:${externalId}`);
+      return { externalId, fullPath: externalId, defaultBranch: "main", private: options.privateRepos?.includes(externalId) ?? false, webUrl: "" };
     },
     // Every ref pins to "linkedsha": only linked repositories resolve one.
     resolveRef: async (project: string, ref: string) => {
@@ -3193,5 +3199,41 @@ describe("runJob with linked repositories", () => {
     expect(model.requests.find((r) => r.schemaName === "code_review")!.prompt).toContain("acme/backend-api@main");
     expect(published.inline.map((comment) => comment.startLine)).toEqual([2]);
     expect(published.summaries.at(-1)).toContain("**🔗 Additional context used:** `acme/backend-api@main`");
+  });
+
+  it("reads only dashboard links, and no private link from a public repository", async () => {
+    const repo = await prisma.repository.findUniqueOrThrow({ where: { id: repositoryId } });
+    for (const [fullPath, externalId] of [["acme/backend-api", "2"], ["acme/secrets", "3"], ["acme/extra", "4"]] as const) {
+      await prisma.repository.create({
+        data: { connectionId: repo.connectionId, provider: "github", host: "github.com", fullPath, externalId, defaultBranch: "main" },
+      });
+    }
+    await prisma.repository.update({
+      where: { id: repositoryId },
+      data: { linkedRepositories: [{ repo: "acme/backend-api" }, { repo: "acme/secrets" }] },
+    });
+    const job = await claimedJob();
+    // The file narrows backend-api to a ref, keeps secrets, and tries to add extra.
+    const repoFile = "review:\n  linked_repositories:\n    - repo: acme/backend-api\n      ref: release\n    - repo: acme/secrets\n    - repo: acme/extra\n";
+    const { runDeps, reads } = deps(
+      { "base:.sentryward.yaml": repoFile },
+      { code_review: { findings: [] }, walkthrough: WALKTHROUGH },
+      undefined,
+      { files: [{ path: "src/app.ts", changeType: "modified", patch: frontendPatch }], privateRepos: ["3"] },
+    );
+
+    await runJob(job, runDeps);
+
+    const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+    const result = stored.result as ReviewResult;
+    expect(reads).toContain("resolve:acme/backend-api@release");
+    expect(reads).not.toContain("resolve:acme/secrets@main");
+    expect(reads).not.toContain("resolve:acme/extra@main");
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        "Linked repository acme/extra is not linked in the dashboard; .sentryward.yaml can only narrow linked repositories",
+        "Linked repository acme/secrets is private and the reviewed repository is public, so it was not read",
+      ]),
+    );
   });
 });

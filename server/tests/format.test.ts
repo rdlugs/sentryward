@@ -5,8 +5,10 @@ import {
   repairReviewOutput,
   repairWalkthroughOutput,
   reviewOutputSchema,
+  reviewOutputSchemaFor,
   walkthroughOutputSchema,
 } from "../src/review/llm/schemas.ts";
+import { DEFAULT_CONFIG } from "../src/review/config/schema.ts";
 import { modelFinding } from "./helpers/model.ts";
 
 const list = z.object({ items: z.array(z.object({ n: z.number() })) });
@@ -99,6 +101,29 @@ describe("repairReviewOutput", () => {
       findings: [modelFinding({ title: "kept" }), { ...modelFinding(), severity: "catastrophic" }, "junk"],
     });
     expect(findings.map((finding) => finding.title)).toEqual(["kept"]);
+  });
+
+  describe("with linked repositories", () => {
+    const counterpart = { repo: "acme/backend-api", path: "./src/api.ts", quote: "res.json({ message })" };
+    const parseLinked = (raw: unknown, lensField = false) =>
+      parseLenient(JSON.stringify(raw), reviewOutputSchemaFor(DEFAULT_CONFIG, lensField, true), repairReviewOutput);
+
+    it("keeps a finding's counterpart through the repair", () => {
+      for (const lensField of [false, true]) {
+        const { findings } = parseLinked({ findings: [modelFinding({ counterpart })] }, lensField);
+        expect(findings[0]!.counterpart).toEqual({ ...counterpart, path: "src/api.ts" });
+      }
+    });
+
+    it("turns a missing or malformed counterpart into null, keeping the finding", () => {
+      const { findings } = parseLinked({
+        findings: [modelFinding({ title: "missing" }), { ...modelFinding({ title: "malformed" }), counterpart: { repo: "acme/backend-api" } }],
+      });
+      expect(findings.map((finding) => [finding.title, finding.counterpart])).toEqual([
+        ["missing", null],
+        ["malformed", null],
+      ]);
+    });
   });
 });
 

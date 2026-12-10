@@ -96,7 +96,7 @@ const reviewOutputWithLensWithoutClaimSchema = z.object({
 // review gets it, so the passes keep one cached prefix.
 const counterpartFieldSchema = z
   .object({
-    repo: z.string().describe("The linked repository, exactly as listed"),
+    repo: z.string().describe("The linked repository's name as listed, without the @ref"),
     path: z.string().describe("The file in that repository, relative to its root"),
     quote: z.string().describe("The counterpart code, copied verbatim from what you read; a few lines at most"),
   })
@@ -329,16 +329,26 @@ function repairClaim(value: unknown): unknown {
 // reply that only states the format (behind a gateway, or with Anthropic
 // thinking) often leaves it out, which would otherwise fail the whole reply.
 // The plain schemas strip the key again, so a review without grouped passes
-// parses as before.
+// parses as before. The counterpart (asked only of a review with linked
+// repositories) is carried past modelFindingSchema the same way, since that
+// schema strips it: lost here, a cross-repo finding would skip the
+// counterpart check and publish as an ordinary one.
 export function repairReviewOutput(raw: unknown): unknown {
   const findings = record(raw).findings;
   if (!Array.isArray(findings)) return raw;
   return {
     findings: findings.flatMap((entry) => {
-      const parsed = modelFindingSchema.safeParse(repairFinding(entry));
+      const repaired = repairFinding(entry) as { counterpart: Counterpart | null };
+      const parsed = modelFindingSchema.safeParse(repaired);
       if (!parsed.success) return [];
       const lens = record(entry).lens;
-      return [{ ...parsed.data, lens: typeof lens === "string" && (SPECIALISTS as readonly string[]).includes(lens) ? lens : null }];
+      return [
+        {
+          ...parsed.data,
+          lens: typeof lens === "string" && (SPECIALISTS as readonly string[]).includes(lens) ? lens : null,
+          counterpart: repaired.counterpart,
+        },
+      ];
     }),
   };
 }

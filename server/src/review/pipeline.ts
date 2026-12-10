@@ -574,7 +574,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   // Before anything else, on the raw reports: a cross-repo finding whose
   // quote the review never read is dropped before it can be merged into a
   // twin that did not need it.
-  const counterparts = checkCounterparts(raw, linkedEvidence);
+  const counterparts = checkCounterparts(raw, linkedEvidence, linked);
   // Uncapped: claim checks may drop findings, and the cap then takes the next
   // ones in line rather than leaving their slots empty.
   const validation = validateFindings(
