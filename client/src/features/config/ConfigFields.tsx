@@ -18,7 +18,21 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
-import { BookOpen, ChevronRight, Info, MessageSquareOff, PanelRightClose, PanelRightOpen, Plus, RotateCcw, Trash2 } from "lucide-react"
+import {
+  BookOpen,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Info,
+  Languages,
+  ListChecks,
+  MessageSquareOff,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from "lucide-react"
 import { SearchableSelect, type SelectOption } from "@/components/SearchableSelect"
 import { SegmentedControl } from "@/components/SegmentedControl"
 import { TagInput } from "@/components/TagInput"
@@ -27,6 +41,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import {
   Field,
@@ -47,6 +62,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { DragHandle } from "@/features/forge/SortableGrid"
 import { ReviewersField } from "./ReviewersField"
+import { CollapsibleRow, LockedList, LockedRow, RowSeverity } from "./ListRow"
 import { cn } from "@/lib/utils"
 import {
   STATUS_LABELS,
@@ -80,7 +96,6 @@ import {
   at,
   CHOICES,
   choiceKey,
-  EMPTY_RULE,
   FLAGS,
   INHERIT,
   PRIMARY,
@@ -88,7 +103,10 @@ import {
   isApprovalList,
   TRIGGER_LISTS,
   MAX_FALLBACK_MODELS,
+  MAX_INSTRUCTIONS,
   MAX_RULE_PATTERN,
+  MAX_RULES,
+  newRuleRow,
   MAX_SUMMARY_INSTRUCTIONS,
   NUMBERS,
   ruleRowErrors,
@@ -996,6 +1014,35 @@ function CategoriesField(props: {
   )
 }
 
+// The heading of a guidance list, styled like a Section so the tab reads as a
+// few groups, with a count where the list has one.
+function ListLegend(props: { title: string; count?: ReactNode }) {
+  return (
+    <FieldLegend className="flex items-center gap-2">
+      {props.title}
+      {props.count !== undefined && (
+        <Badge variant="secondary" className="font-normal tabular-nums">
+          {props.count}
+        </Badge>
+      )}
+    </FieldLegend>
+  )
+}
+
+// What an empty list is for, with the way to start one.
+function ListEmpty(props: { icon: ReactNode; title: string; description: string; children: ReactNode }) {
+  return (
+    <Empty className="border border-dashed p-5">
+      <EmptyHeader>
+        <EmptyMedia variant="icon">{props.icon}</EmptyMedia>
+        <EmptyTitle>{props.title}</EmptyTitle>
+        <EmptyDescription>{props.description}</EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent className="flex-row flex-wrap justify-center gap-2">{props.children}</EmptyContent>
+    </Empty>
+  )
+}
+
 function LanguageInstructionsField(props: {
   rows: FormState["languageInstructions"]
   onChange: (rows: FormState["languageInstructions"]) => void
@@ -1007,84 +1054,105 @@ function LanguageInstructionsField(props: {
   const { rows } = props
   const update = (index: number, change: Partial<FormState["languageInstructions"][number]>) =>
     props.onChange(rows.map((row, i) => (i === index ? { ...row, ...change } : row)))
+  const add = () => {
+    props.onChange([...rows, { language: "", text: "" }])
+    // Straight to typing the language, once the row is there.
+    requestAnimationFrame(() => document.getElementById(`language-${rows.length + 1}`)?.focus())
+  }
+  const addButton = (
+    <Button type="button" variant="outline" size="sm" onClick={add} disabled={props.disabled}>
+      <Plus />
+      Add language
+    </Button>
+  )
 
   return (
     <FieldSet data-disabled={props.disabled} data-invalid={props.error ? true : undefined}>
-      <FieldLegend variant="label">Language guidance</FieldLegend>
-      <FieldDescription>
+      <ListLegend title="Language guidance" count={rows.length || undefined} />
+      <FieldDescription className="-mt-3">
         Extra guidance for files in one language.
         {props.isRepo && " Added to the inherited languages; a language listed here replaces its inherited guidance."}
       </FieldDescription>
-      {rows.map((row, index) => (
-        <div key={index} className="flex flex-col gap-2 rounded-lg border p-3">
-          <div className="flex items-center gap-2">
-            <Input
-              aria-label={`Language ${index + 1}`}
-              value={row.language}
-              onChange={(e) => update(index, { language: e.target.value })}
-              placeholder="TypeScript"
-              disabled={props.disabled}
-            />
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Remove language ${index + 1}`}
-              onClick={() => props.onChange(rows.filter((_, i) => i !== index))}
-              disabled={props.disabled}
-            >
-              <Trash2 />
-            </Button>
-          </div>
-          <Textarea
-            aria-label={`Guidance for language ${index + 1}`}
-            value={row.text}
-            onChange={(e) => update(index, { text: e.target.value })}
-            placeholder="Prefer type narrowing over casts."
-            rows={2}
-            disabled={props.disabled}
-          />
-        </div>
-      ))}
-      <div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => props.onChange([...rows, { language: "", text: "" }])}
-          disabled={props.disabled}
+      {rows.length === 0 ? (
+        <ListEmpty
+          icon={<Languages />}
+          title="No language guidance"
+          description="Add conventions that only apply to one language, such as Go error wrapping or TypeScript narrowing."
         >
-          <Plus />
-          Add language
-        </Button>
-      </div>
+          {addButton}
+        </ListEmpty>
+      ) : (
+        <>
+          {rows.map((row, index) => (
+            <div key={index} className="grid gap-2 rounded-lg border p-3 @md/field-group:grid-cols-[12rem_minmax(0,1fr)_auto]">
+              <Input
+                id={`language-${index + 1}`}
+                aria-label={`Language ${index + 1}`}
+                value={row.language}
+                onChange={(e) => update(index, { language: e.target.value })}
+                placeholder="TypeScript"
+                disabled={props.disabled}
+              />
+              <Textarea
+                aria-label={`Guidance for language ${index + 1}`}
+                value={row.text}
+                onChange={(e) => update(index, { text: e.target.value })}
+                placeholder="Prefer type narrowing over casts."
+                rows={1}
+                className="min-h-9"
+                disabled={props.disabled}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="justify-self-end @md/field-group:mt-0.5"
+                aria-label={`Remove language ${index + 1}`}
+                onClick={() => props.onChange(rows.filter((_, i) => i !== index))}
+                disabled={props.disabled}
+              >
+                <Trash2 />
+              </Button>
+            </div>
+          ))}
+          <div>{addButton}</div>
+        </>
+      )}
       {props.effective && <FieldDescription className="text-xs">{props.effective}</FieldDescription>}
       {props.error && <FieldError>{props.error}</FieldError>}
     </FieldSet>
   )
 }
 
-// Rules another layer sets, with that layer, e.g. "no-secrets · critical (from global config)".
+// A rule's one-line summary: id, severity, what checks it, and where it applies.
+function RuleSummary(props: { rule: Pick<Rule, "id" | "severity" | "category" | "pattern" | "paths">; placeholder?: string }) {
+  const { rule } = props
+  return (
+    <>
+      <code className={cn("truncate font-mono text-sm", !rule.id && "text-muted-foreground")}>
+        {rule.id || props.placeholder || "new rule"}
+      </code>
+      <RowSeverity severity={rule.severity} />
+      <span className="text-xs text-muted-foreground">
+        {rule.pattern ? "pattern" : "model"}
+        {rule.category && ` · ${rule.category}`}
+        {rule.paths?.length ? ` · ${rule.paths.length === 1 ? rule.paths[0] : `${rule.paths.length} paths`}` : ""}
+      </span>
+    </>
+  )
+}
+
+// Rules another layer sets, with that layer, e.g. "no-secrets · critical · from global config".
 function RuleList(props: { label: string; rules: Rule[]; sources?: Record<string, string> }) {
   return (
-    <div className="flex flex-col gap-1">
-      <p className="text-sm font-medium">{props.label}</p>
-      <ul className="flex flex-col gap-1 text-sm">
-        {props.rules.map((rule) => {
-          const source = props.sources?.[`rules.${rule.id}`]
-          return (
-            <li key={rule.id} className="flex flex-wrap items-baseline gap-x-2">
-              <code className="font-mono">{rule.id}</code>
-              <span className="text-muted-foreground">
-                {rule.severity}
-                {rule.pattern !== undefined && " · pattern"}
-                {source && ` (from ${SOURCE_LABEL[source] ?? source})`}
-              </span>
-            </li>
-          )
-        })}
-      </ul>
-    </div>
+    <LockedList label={props.label}>
+      {props.rules.map((rule) => {
+        const source = props.sources?.[`rules.${rule.id}`]
+        return (
+          <LockedRow key={rule.id} summary={<RuleSummary rule={rule} />} source={source && (SOURCE_LABEL[source] ?? source)} />
+        )
+      })}
+    </LockedList>
   )
 }
 
@@ -1108,19 +1176,61 @@ function RulesField(props: {
 }) {
   const { rows } = props
   const rowErrors = ruleRowErrors(rows, props.patternErrors)
-  const update = (index: number, change: Partial<RuleRow>) =>
+  const rowKey = (row: RuleRow, index: number) => row.key ?? `index-${index}`
+  // Saved rules start closed so a long list can be scanned; a row opened, added
+  // or edited stays open, and a row with a problem is always open so the
+  // problem is never hidden behind its summary.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set())
+  const setOpen = (key: string, open: boolean) =>
+    setOpened((current) => {
+      const next = new Set(current)
+      if (open) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  const hasErrors = (index: number) => Object.keys(rowErrors[index] ?? {}).length > 0
+  const isOpen = (row: RuleRow, index: number) => opened.has(rowKey(row, index)) || hasErrors(index)
+  const allOpen = rows.every(isOpen)
+  const update = (index: number, change: Partial<RuleRow>) => {
+    setOpen(rowKey(rows[index]!, index), true)
     props.onChange(rows.map((row, i) => (i === index ? { ...row, ...change } : row)))
+  }
+  const add = () => {
+    const row = newRuleRow()
+    setOpen(row.key!, true)
+    props.onChange([...rows, row])
+    requestAnimationFrame(() => document.getElementById(`rule-${rows.length + 1}-id`)?.focus())
+  }
   const inheritedIds = new Map((props.inherited ?? []).map((rule) => [rule.id, props.inheritedSources?.[`rules.${rule.id}`]]))
+  // Rules that apply but are neither inherited nor this layer's own, e.g. a
+  // repository file's: listed once below, so no rule is shown twice.
+  const shownIds = new Set([...inheritedIds.keys(), ...rows.map((row) => row.id.trim())])
+  const otherRules = props.config?.rules.filter((rule) => !shownIds.has(rule.id)) ?? []
   const severityOptions = props.severities.map((value) => ({ value, label: value }))
   const categoryOptions = [
     { value: NO_CATEGORY, label: "maintainability", description: "The default" },
     ...props.categories.filter((value) => value !== "maintainability").map((value) => ({ value, label: value })),
   ]
+  const total = (props.inherited?.length ?? 0) + rows.length
+  const libraryLink = (variant: "outline" | "ghost") => (
+    <Button type="button" variant={variant} size="sm" asChild>
+      <Link to={rows.length === 0 ? "/rules-library?plugAndPlay=true" : "/rules-library"}>
+        <BookOpen />
+        Browse the library
+      </Link>
+    </Button>
+  )
+  const addButton = (
+    <Button type="button" variant="outline" size="sm" onClick={add} disabled={props.disabled}>
+      <Plus />
+      Add rule
+    </Button>
+  )
 
   return (
     <FieldSet data-disabled={props.disabled} data-invalid={props.error ? true : undefined}>
-      <FieldLegend variant="label">Team rules</FieldLegend>
-      <FieldDescription>
+      <ListLegend title="Team rules" count={total ? `${total} of ${MAX_RULES}` : undefined} />
+      <FieldDescription className="-mt-3">
         Conventions every review checks, with a severity. A rule with a pattern is matched against added lines without a
         model; the rest are given to the model.{" "}
         {props.isRepo
@@ -1130,159 +1240,180 @@ function RulesField(props: {
       {props.inherited && props.inherited.length > 0 && (
         <RuleList label="Inherited" rules={props.inherited} sources={props.inheritedSources} />
       )}
-      {rows.map((row, index) => {
-        const errors = rowErrors[index] ?? {}
-        const n = index + 1
-        const shadowedBy = inheritedIds.has(row.id.trim()) ? inheritedIds.get(row.id.trim()) : undefined
-        return (
-          <div key={index} className="flex flex-col gap-3 rounded-lg border p-3">
-            <div className="flex items-start gap-2">
-              <div className="grid flex-1 gap-3 @md/field-group:grid-cols-3">
-                <Field data-invalid={errors.id ? true : undefined}>
-                  <FieldLabel htmlFor={`rule-${n}-id`}>Id</FieldLabel>
-                  <Input
-                    id={`rule-${n}-id`}
-                    aria-label={`Rule ${n} id`}
-                    value={row.id}
-                    onChange={(e) => update(index, { id: e.target.value })}
-                    placeholder="no-db-in-controllers"
-                    className="font-mono"
-                    disabled={props.disabled}
-                    aria-invalid={errors.id ? true : undefined}
-                  />
-                  {errors.id && <FieldError>{errors.id}</FieldError>}
-                  {!errors.id && inheritedIds.has(row.id.trim()) && (
-                    <FieldDescription className="text-destructive">
-                      {shadowedBy ? `The ${SOURCE_LABEL[shadowedBy] ?? shadowedBy}` : "An inherited rule"} already uses this
-                      id, so that rule applies instead of this one.
-                    </FieldDescription>
-                  )}
-                </Field>
-                <Field data-invalid={errors.severity ? true : undefined}>
-                  <FieldLabel htmlFor={`rule-${n}-severity`}>Severity</FieldLabel>
-                  <SearchableSelect
-                    id={`rule-${n}-severity`}
-                    value={row.severity || undefined}
-                    onValueChange={(severity) => update(index, { severity })}
-                    options={severityOptions}
-                    disabled={props.disabled}
-                    aria-invalid={errors.severity ? true : undefined}
-                  />
-                  {errors.severity && <FieldError>{errors.severity}</FieldError>}
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor={`rule-${n}-category`}>Category</FieldLabel>
-                  <SearchableSelect
-                    id={`rule-${n}-category`}
-                    value={row.category || NO_CATEGORY}
-                    onValueChange={(category) => update(index, { category: category === NO_CATEGORY ? "" : category })}
-                    options={categoryOptions}
-                    disabled={props.disabled}
-                  />
-                </Field>
-              </div>
+      {rows.length === 0 ? (
+        <ListEmpty
+          icon={<ListChecks />}
+          title={props.inherited?.length ? "No rules of its own yet" : "No rules yet"}
+          description="Start from the rules library, which has ready-made packs including plug-and-play rules that work in any codebase, or write one."
+        >
+          {libraryLink("outline")}
+          {addButton}
+        </ListEmpty>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {rows.length >= 3 && (
+            <div className="flex justify-end">
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-sm"
-                aria-label={`Remove rule ${n}`}
-                onClick={() => props.onChange(rows.filter((_, i) => i !== index))}
-                disabled={props.disabled}
+                size="xs"
+                onClick={() =>
+                  setOpened(allOpen ? new Set() : new Set(rows.map((row, index) => rowKey(row, index))))
+                }
               >
-                <Trash2 />
+                {allOpen ? <ChevronsDownUp /> : <ChevronsUpDown />}
+                {allOpen ? "Collapse all" : "Expand all"}
               </Button>
             </div>
-            <Field data-invalid={errors.description ? true : undefined}>
-              <FieldLabel htmlFor={`rule-${n}-description`}>Description</FieldLabel>
-              <Textarea
-                id={`rule-${n}-description`}
-                value={row.description}
-                onChange={(e) => update(index, { description: e.target.value })}
-                placeholder="Controllers must not import Prisma directly; go through a service."
-                rows={2}
-                disabled={props.disabled}
-                aria-invalid={errors.description ? true : undefined}
-              />
-              {errors.description && <FieldError>{errors.description}</FieldError>}
-            </Field>
-            <div className="grid gap-3 @md/field-group:grid-cols-2">
-              <Field data-invalid={errors.paths ? true : undefined}>
-                <FieldLabel htmlFor={`rule-${n}-paths`}>Paths</FieldLabel>
-                <Textarea
-                  id={`rule-${n}-paths`}
-                  value={row.paths}
-                  onChange={(e) => update(index, { paths: e.target.value })}
-                  placeholder="server/src/controllers/**"
-                  rows={2}
-                  className="font-mono"
-                  disabled={props.disabled}
-                />
-                <FieldDescription>One glob per line; empty covers every reviewed file.</FieldDescription>
-                {errors.paths && <FieldError>{errors.paths}</FieldError>}
-              </Field>
-              <Field data-invalid={errors.pattern ? true : undefined}>
-                <FieldLabel htmlFor={`rule-${n}-pattern`}>Pattern</FieldLabel>
-                <Input
-                  id={`rule-${n}-pattern`}
-                  value={row.pattern}
-                  onChange={(e) => update(index, { pattern: e.target.value })}
-                  placeholder={"from [\"']@prisma/client"}
-                  maxLength={MAX_RULE_PATTERN + 1}
-                  className="font-mono"
-                  disabled={props.disabled}
-                  aria-invalid={errors.pattern ? true : undefined}
-                />
-                <FieldDescription>Optional regular expression (RE2: no lookarounds or backreferences).</FieldDescription>
-                {errors.pattern && <FieldError>{errors.pattern}</FieldError>}
-              </Field>
-            </div>
-            {!row.pattern && (
-              <div className="grid gap-3 @md/field-group:grid-cols-2">
-                {(["good", "bad"] as const).map((field) => (
-                  <Field key={field} data-invalid={errors[field] ? true : undefined}>
-                    <FieldLabel htmlFor={`rule-${n}-${field}`}>{field === "good" ? "Good example" : "Bad example"}</FieldLabel>
+          )}
+          {rows.map((row, index) => {
+            const errors = rowErrors[index] ?? {}
+            const n = index + 1
+            const shadowedBy = inheritedIds.has(row.id.trim()) ? inheritedIds.get(row.id.trim()) : undefined
+            const paths = row.paths.split("\n").map((path) => path.trim()).filter(Boolean)
+            return (
+              <CollapsibleRow
+                key={rowKey(row, index)}
+                open={isOpen(row, index)}
+                onOpenChange={(open) => setOpen(rowKey(row, index), open)}
+                label={`Rule ${n}${row.id.trim() ? `, ${row.id.trim()}` : ""}`}
+                invalid={hasErrors(index) || inheritedIds.has(row.id.trim())}
+                summary={
+                  <RuleSummary
+                    rule={{ id: row.id.trim(), severity: row.severity, category: row.category, pattern: row.pattern, paths }}
+                    placeholder={`Rule ${n}`}
+                  />
+                }
+                actions={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`Remove rule ${n}`}
+                    onClick={() => props.onChange(rows.filter((_, i) => i !== index))}
+                    disabled={props.disabled}
+                  >
+                    <Trash2 />
+                  </Button>
+                }
+              >
+                <div className="grid gap-3 @md/field-group:grid-cols-3">
+                  <Field data-invalid={errors.id ? true : undefined}>
+                    <FieldLabel htmlFor={`rule-${n}-id`}>Id</FieldLabel>
+                    <Input
+                      id={`rule-${n}-id`}
+                      aria-label={`Rule ${n} id`}
+                      value={row.id}
+                      onChange={(e) => update(index, { id: e.target.value })}
+                      placeholder="no-db-in-controllers"
+                      className="font-mono"
+                      disabled={props.disabled}
+                      aria-invalid={errors.id ? true : undefined}
+                    />
+                    {errors.id && <FieldError>{errors.id}</FieldError>}
+                    {!errors.id && inheritedIds.has(row.id.trim()) && (
+                      <FieldDescription className="text-destructive">
+                        {shadowedBy ? `The ${SOURCE_LABEL[shadowedBy] ?? shadowedBy}` : "An inherited rule"} already uses this
+                        id, so that rule applies instead of this one.
+                      </FieldDescription>
+                    )}
+                  </Field>
+                  <Field data-invalid={errors.severity ? true : undefined}>
+                    <FieldLabel htmlFor={`rule-${n}-severity`}>Severity</FieldLabel>
+                    <SearchableSelect
+                      id={`rule-${n}-severity`}
+                      value={row.severity || undefined}
+                      onValueChange={(severity) => update(index, { severity })}
+                      options={severityOptions}
+                      disabled={props.disabled}
+                      aria-invalid={errors.severity ? true : undefined}
+                    />
+                    {errors.severity && <FieldError>{errors.severity}</FieldError>}
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor={`rule-${n}-category`}>Category</FieldLabel>
+                    <SearchableSelect
+                      id={`rule-${n}-category`}
+                      value={row.category || NO_CATEGORY}
+                      onValueChange={(category) => update(index, { category: category === NO_CATEGORY ? "" : category })}
+                      options={categoryOptions}
+                      disabled={props.disabled}
+                    />
+                  </Field>
+                </div>
+                <Field data-invalid={errors.description ? true : undefined}>
+                  <FieldLabel htmlFor={`rule-${n}-description`}>Description</FieldLabel>
+                  <Textarea
+                    id={`rule-${n}-description`}
+                    value={row.description}
+                    onChange={(e) => update(index, { description: e.target.value })}
+                    placeholder="Controllers must not import Prisma directly; go through a service."
+                    rows={2}
+                    disabled={props.disabled}
+                    aria-invalid={errors.description ? true : undefined}
+                  />
+                  {errors.description && <FieldError>{errors.description}</FieldError>}
+                </Field>
+                <div className="grid gap-3 @md/field-group:grid-cols-2">
+                  <Field data-invalid={errors.paths ? true : undefined}>
+                    <FieldLabel htmlFor={`rule-${n}-paths`}>Paths</FieldLabel>
                     <Textarea
-                      id={`rule-${n}-${field}`}
-                      value={row[field]}
-                      onChange={(e) => update(index, { [field]: e.target.value })}
-                      rows={3}
+                      id={`rule-${n}-paths`}
+                      value={row.paths}
+                      onChange={(e) => update(index, { paths: e.target.value })}
+                      placeholder="server/src/controllers/**"
+                      rows={2}
                       className="font-mono"
                       disabled={props.disabled}
                     />
-                    {errors[field] && <FieldError>{errors[field]}</FieldError>}
+                    <FieldDescription>One glob per line; empty covers every reviewed file.</FieldDescription>
+                    {errors.paths && <FieldError>{errors.paths}</FieldError>}
                   </Field>
-                ))}
-              </div>
-            )}
+                  <Field data-invalid={errors.pattern ? true : undefined}>
+                    <FieldLabel htmlFor={`rule-${n}-pattern`}>Pattern</FieldLabel>
+                    <Input
+                      id={`rule-${n}-pattern`}
+                      value={row.pattern}
+                      onChange={(e) => update(index, { pattern: e.target.value })}
+                      placeholder={"from [\"']@prisma/client"}
+                      maxLength={MAX_RULE_PATTERN + 1}
+                      className="font-mono"
+                      disabled={props.disabled}
+                      aria-invalid={errors.pattern ? true : undefined}
+                    />
+                    <FieldDescription>Optional regular expression (RE2: no lookarounds or backreferences).</FieldDescription>
+                    {errors.pattern && <FieldError>{errors.pattern}</FieldError>}
+                  </Field>
+                </div>
+                {!row.pattern && (
+                  <div className="grid gap-3 @md/field-group:grid-cols-2">
+                    {(["good", "bad"] as const).map((field) => (
+                      <Field key={field} data-invalid={errors[field] ? true : undefined}>
+                        <FieldLabel htmlFor={`rule-${n}-${field}`}>{field === "good" ? "Good example" : "Bad example"}</FieldLabel>
+                        <Textarea
+                          id={`rule-${n}-${field}`}
+                          value={row[field]}
+                          onChange={(e) => update(index, { [field]: e.target.value })}
+                          rows={3}
+                          className="font-mono"
+                          disabled={props.disabled}
+                        />
+                        {errors[field] && <FieldError>{errors[field]}</FieldError>}
+                      </Field>
+                    ))}
+                  </div>
+                )}
+              </CollapsibleRow>
+            )
+          })}
+          <div className="flex flex-wrap gap-2">
+            {addButton}
+            {libraryLink("ghost")}
           </div>
-        )
-      })}
-      {rows.length === 0 && (
-        <FieldDescription className="text-xs">
-          No rules of its own yet. The rules library has ready-made ones, including plug-and-play rules that work in any
-          codebase.
-        </FieldDescription>
+        </div>
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => props.onChange([...rows, { ...EMPTY_RULE }])}
-          disabled={props.disabled}
-        >
-          <Plus />
-          Add rule
-        </Button>
-        <Button type="button" variant="ghost" size="sm" asChild>
-          <Link to={rows.length === 0 ? "/rules-library?plugAndPlay=true" : "/rules-library"}>
-            <BookOpen />
-            Browse the library
-          </Link>
-        </Button>
-      </div>
-      {props.config && props.config.rules.length > 0 && (
-        <RuleList label="Effective" rules={props.config.rules} sources={props.sources} />
+      {otherRules.length > 0 && (
+        <RuleList label="Also applied" rules={otherRules} sources={props.sources} />
       )}
       {props.config && props.config.rules.length === 0 && (
         <FieldDescription className="text-xs">Effective: none</FieldDescription>
@@ -2908,22 +3039,42 @@ export function ConfigFields(props: {
     ),
     guidance: (
       <>
-        <Field data-disabled={disabled}>
-          <FieldLabel htmlFor="instructions">{props.guidanceLabel ?? "Guidance"}</FieldLabel>
-          <Textarea
-            id="instructions"
-            value={form.instructions}
-            onChange={(e) => setField("instructions")(e.target.value)}
-            placeholder="Controllers stay thin; business logic lives in services."
-            rows={4}
-            disabled={disabled}
-            aria-invalid={errors.instructions ? true : undefined}
-          />
-          <FieldDescription>Project conventions passed to the reviewer with every change.</FieldDescription>
-          {errors.instructions && <FieldError>{errors.instructions}</FieldError>}
-        </Field>
-        {choiceField("agentFiles")}
-        <Nested>{numberField("maxChars", undefined, agentFilesOff)}</Nested>
+        <Section
+          title="Project conventions"
+          description="Plain-language conventions the reviewer is given with every change, and the instruction files it may read."
+        >
+          <Field data-disabled={disabled} data-invalid={errors.instructions ? true : undefined}>
+            <div className="flex items-baseline justify-between gap-2">
+              <FieldLabel htmlFor="instructions">{props.guidanceLabel ?? "Guidance"}</FieldLabel>
+              {/* Counted as the save counts it, trimmed. */}
+              <span
+                className={cn(
+                  "text-xs text-muted-foreground tabular-nums",
+                  form.instructions.trim().length > MAX_INSTRUCTIONS && "text-destructive",
+                )}
+              >
+                {form.instructions.trim().length.toLocaleString()} / {MAX_INSTRUCTIONS.toLocaleString()}
+              </span>
+            </div>
+            <Textarea
+              id="instructions"
+              value={form.instructions}
+              onChange={(e) => setField("instructions")(e.target.value)}
+              placeholder={"Controllers stay thin; business logic lives in services.\nPrefer early returns over nested conditionals."}
+              rows={5}
+              className="max-h-96"
+              disabled={disabled}
+              aria-invalid={errors.instructions ? true : undefined}
+            />
+            <FieldDescription>One convention per line reads best. Passed to the reviewer with every change.</FieldDescription>
+            {errors.instructions && <FieldError>{errors.instructions}</FieldError>}
+          </Field>
+          <div className="flex flex-col gap-4">
+            {choiceField("agentFiles")}
+            <Nested>{numberField("maxChars", undefined, agentFilesOff)}</Nested>
+          </div>
+        </Section>
+        <FieldSeparator />
         <LanguageInstructionsField
           rows={form.languageInstructions}
           onChange={(languageInstructions) => props.onChange({ ...form, languageInstructions })}
@@ -2932,6 +3083,7 @@ export function ConfigFields(props: {
           error={errors.languageInstructions}
           disabled={locked("languageInstructions")}
         />
+        <FieldSeparator />
         <RulesField
           rows={form.rules}
           onChange={(rules) => props.onChange({ ...form, rules })}
@@ -2946,6 +3098,7 @@ export function ConfigFields(props: {
           error={errors.rules}
           disabled={disabled}
         />
+        <FieldSeparator />
         <ReviewersField
           rows={form.reviewers}
           onChange={(reviewers) => props.onChange({ ...form, reviewers })}

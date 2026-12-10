@@ -173,7 +173,7 @@ export const NUMBERS: NumberSpec[] = [
 export const MODEL_PATTERN = /^(anthropic|openai|google|ollama)\/[\w.:()/-]+$/
 export const MAX_FALLBACK_MODELS = 3
 const MAX_IGNORE_PATHS = 200
-const MAX_INSTRUCTIONS = 4000
+export const MAX_INSTRUCTIONS = 4000
 const MAX_LANGUAGE_INSTRUCTIONS = 2000
 export const MAX_SUMMARY_INSTRUCTIONS = 2000
 
@@ -184,6 +184,10 @@ export interface LanguageRow {
 
 // One team rule as the form edits it: every field a string, "" for unset.
 export interface RuleRow {
+  // Which row this is while the form is open, so a row keeps its own state
+  // (expanded or not) when one above it is removed. Never saved, and optional
+  // so a row built by hand (a suggestion, a test) needs none.
+  key?: string
   id: string
   description: string
   severity: string
@@ -195,7 +199,7 @@ export interface RuleRow {
   bad: string
 }
 
-export type RuleField = keyof RuleRow
+export type RuleField = Exclude<keyof RuleRow, "key">
 
 export const EMPTY_RULE: RuleRow = {
   id: "",
@@ -376,10 +380,16 @@ function parseNumber(spec: NumberSpec, text: string): number | null | undefined 
   return Number(trimmed)
 }
 
-const isBlankRule = (row: RuleRow) => Object.values(row).every((value) => !value.trim())
+const isBlankRule = ({ key: _key, ...row }: RuleRow) => Object.values(row).every((value) => !value.trim())
+
+let lastRuleKey = 0
+const newRuleKey = () => `rule-${++lastRuleKey}`
+
+export const newRuleRow = (): RuleRow => ({ ...EMPTY_RULE, key: newRuleKey() })
 
 export function toRuleRow(rule: Rule): RuleRow {
   return {
+    key: newRuleKey(),
     id: rule.id,
     description: rule.description,
     severity: rule.severity,
