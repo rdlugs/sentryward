@@ -428,7 +428,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.production up -d
 ```
 
 Images are published for `linux/amd64` and `linux/arm64` on each release tag.
-`SENTRYWARD_VERSION` picks the tag (for example `0.5.0`). `latest` follows the
+`SENTRYWARD_VERSION` picks the tag (for example `0.6.0`). `latest` follows the
 newest stable release only; pin a version for controlled upgrades. To build
 from source instead, set `SENTRYWARD_VERSION` to a local name and run
 `docker compose -f docker-compose.prod.yml --env-file .env.production build server`
@@ -537,7 +537,7 @@ start.
 | `WORKER_STOP_GRACE_PERIOD` | no | `15m` | Production Compose only: how long a stop waits before killing the worker |
 | `REVIEW_RETENTION_DAYS` | no | unset (keep everything) | Fallback retention period; see [Retention](#retention) |
 | **Production image** | | | |
-| `SENTRYWARD_VERSION` | yes in production | none | Image tag to run, for example `0.5.0` |
+| `SENTRYWARD_VERSION` | yes in production | none | Image tag to run, for example `0.6.0` |
 
 ### Worker tuning
 
@@ -1188,14 +1188,13 @@ There are six kinds:
   | `X-Sentryward-Delivery` | The `deliveryId` of the body, the same on every retry of a delivery |
   | `X-Sentryward-Timestamp` | When this attempt was sent, in unix seconds |
   | `X-Sentryward-Signature-V2` | `sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<raw body>` keyed with the signing secret; during a secret rotation, two comma-separated values |
-  | `X-Sentryward-Signature` | Deprecated: `sha256=<hex>` of the raw body alone (two values during a rotation, like V2), removed in the next minor release |
 
   The signing secret is shown once when the target is added. Admins can change
   a webhook's, Slack, Google Chat, Discord or Teams target's URL from **Edit** without losing its events,
   scope, secret or delivery history; the new URL is checked like a new
   target's, and deliveries already queued go to it. **Rotate secret** in a
   webhook's menu issues a new secret, shown once. For the next 24 hours the
-  previous secret keeps working: each signature header carries
+  previous secret keeps working: the signature header carries
   `sha256=<new>,sha256=<old>` (new first), so a receiver still holding the old
   secret accepts deliveries while it is updated. After that only the new
   secret signs. Rotating again within the 24 hours replaces the older of the
@@ -1245,8 +1244,8 @@ There are six kinds:
   }
   ```
 
-  Receivers that check `X-Sentryward-Signature` (body only) keep working for
-  this release; move them to `X-Sentryward-Signature-V2` before it is removed. `event` (and the header) is `failed`, `blocked`,
+  The body-only `X-Sentryward-Signature` header was removed in 0.6.0; check
+  `X-Sentryward-Signature-V2` instead. `event` (and the header) is `failed`, `blocked`,
   `resolved`, `completed`, `test`, `digest` or `budget`. A digest carries the period's
   reviews, each in the shape above:
 

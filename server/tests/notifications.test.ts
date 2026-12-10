@@ -148,10 +148,10 @@ describe("notifyJob", () => {
     const timestamp = call!.headers["x-sentryward-timestamp"]!;
     expect(timestamp).toMatch(/^\d+$/);
     expect(Math.abs(Number(timestamp) - Date.now() / 1000)).toBeLessThan(60);
-    // The new signature covers the timestamp; the old one still verifies.
+    // The signature covers the timestamp; the body-only header was removed in 0.6.0.
     expect(call!.headers["x-sentryward-signature-v2"]).toBe(timestampedSignature("shh", timestamp, call!.body!));
     expect(call!.headers["x-sentryward-signature-v2"]).toBe(signature("shh", `${timestamp}.${call!.body!}`));
-    expect(call!.headers["x-sentryward-signature"]).toBe(signature("shh", call!.body!));
+    expect(call!.headers["x-sentryward-signature"]).toBeUndefined();
     const body = JSON.parse(call!.body!);
     expect(body).toEqual({
       deliveryId: delivery.id,
@@ -1803,7 +1803,11 @@ describe("/api/notifications", () => {
     const ok = await request(app).post(`/api/notifications/${good.id}/test`).set("Cookie", cookie);
     expect(ok.body.result).toEqual({ ok: true });
     expect(JSON.parse(stub.calls[0]!.body!).event).toBe("test");
-    expect(stub.calls[0]!.headers["x-sentryward-signature"]).toBe(signature("shh", stub.calls[0]!.body!));
+    const testTs = stub.calls[0]!.headers["x-sentryward-timestamp"]!;
+    expect(stub.calls[0]!.headers["x-sentryward-signature-v2"]).toBe(
+      timestampedSignature("shh", testTs, stub.calls[0]!.body!),
+    );
+    expect(stub.calls[0]!.headers["x-sentryward-signature"]).toBeUndefined();
 
     const failed = await request(app).post(`/api/notifications/${bad.id}/test`).set("Cookie", cookie);
     expect(failed.status).toBe(200);
@@ -2027,11 +2031,9 @@ describe("editing a target's URL and rotating its secret", () => {
     expect(during!.headers["x-sentryward-signature-v2"]).toBe(
       `${timestampedSignature("new", ts, during!.body!)},${timestampedSignature("shh", ts, during!.body!)}`,
     );
-    expect(during!.headers["x-sentryward-signature"]).toBe(
-      `${signature("new", during!.body!)},${signature("shh", during!.body!)}`,
-    );
+    expect(during!.headers["x-sentryward-signature"]).toBeUndefined();
     const afterTs = after!.headers["x-sentryward-timestamp"]!;
     expect(after!.headers["x-sentryward-signature-v2"]).toBe(timestampedSignature("new", afterTs, after!.body!));
-    expect(after!.headers["x-sentryward-signature"]).toBe(signature("new", after!.body!));
+    expect(after!.headers["x-sentryward-signature"]).toBeUndefined();
   });
 });
