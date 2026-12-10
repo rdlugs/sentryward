@@ -96,6 +96,18 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Changed
 
+- Configuration, Guidance tab: the tab is grouped into sections like the other
+  tabs (Project conventions, Language guidance, Team rules, Custom reviewers).
+  Saved rules and custom reviewers are listed as one-line summaries (id or
+  name, severity badge, pattern or model, paths) that open to their fields;
+  a new row opens with its first field focused, a row with a problem stays
+  open, and three or more rules get Expand all / Collapse all. Inherited rules
+  and reviewers are shown as locked rows with their layer, and rules that
+  apply from another layer (such as the repository file) are listed once under
+  "Also applied" instead of repeating every effective rule. Empty lists explain
+  what they are for and offer the add button (and, for rules, the rules
+  library). The guidance text shows a character count against its limit, and
+  the rules and reviewers headings show how many apply out of the maximum.
 - The LLM connection API is keyed by connection name:
   `/api/settings/api-keys/:name` (paths named after a provider keep working
   for connections saved before names), `PUT` takes an optional `provider` to

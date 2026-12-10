@@ -1547,15 +1547,67 @@ describe("Team rules", { timeout: 20_000 }, () => {
 
     expect(await screen.findByText(/Rule no-secrets in the repository file was ignored/)).toBeInTheDocument()
     expect(screen.getByText(/Added to the global config's rules/)).toBeInTheDocument()
-    const inherited = screen.getByText("Inherited").parentElement!
+    const inherited = screen.getByRole("group", { name: "Inherited" })
     expect(within(inherited).getByText("no-secrets")).toBeInTheDocument()
-    expect(within(inherited).getByText(/critical \(from global config\)/)).toBeInTheDocument()
-    const effectiveRules = screen.getByText("Effective").parentElement!
-    expect(within(effectiveRules).getByText(/major · pattern \(from repository file\)/)).toBeInTheDocument()
+    expect(within(inherited).getByText("critical")).toBeInTheDocument()
+    expect(within(inherited).getByText(/from global config/)).toBeInTheDocument()
+    // Rules that apply but are neither inherited nor the repository's own are listed once, with their layer.
+    const otherRules = screen.getByRole("group", { name: "Also applied" })
+    expect(within(otherRules).getByText("file-rule")).toBeInTheDocument()
+    expect(within(otherRules).getByText("pattern")).toBeInTheDocument()
+    expect(within(otherRules).getByText(/from repository file/)).toBeInTheDocument()
+    expect(within(otherRules).queryByText("no-secrets")).not.toBeInTheDocument()
 
     await userEvent.click(screen.getByRole("button", { name: "Add rule" }))
     await userEvent.type(screen.getByLabelText("Rule 1 id"), "no-secrets")
     expect(screen.getByText(/The global config already uses this id/)).toBeInTheDocument()
+  })
+  it("lists saved rules closed, opens a new one, and keeps a rule with a problem open", async () => {
+    const rules = [
+      { id: "no-console", description: "No console logging.", severity: "minor", pattern: "console\\.log" },
+      { id: "thin-controllers", description: "Controllers stay thin.", severity: "major", paths: ["server/src/controllers/**"] },
+      { id: "no-secrets", description: "Never log secrets.", severity: "critical" },
+    ]
+    mockApi(
+      globalRoutes({
+        "GET /api/config/global": globalConfig({ llm: { connection: "openai" }, rules }),
+        "POST /api/config/rules/check": checkStub([]),
+      }),
+    )
+    renderWithProviders(<App />, { route: "/configuration?tab=guidance" })
+
+    const first = await screen.findByRole("button", { name: "Rule 1, no-console" })
+    expect(first).toHaveAttribute("aria-expanded", "false")
+    expect(screen.getByRole("button", { name: "Rule 2, thin-controllers" })).toHaveAttribute("aria-expanded", "false")
+    expect(screen.getByText("server/src/controllers/**")).toBeInTheDocument()
+    expect(screen.queryByRole("textbox", { name: "Rule 1 id" })).not.toBeInTheDocument()
+
+    await userEvent.click(first)
+    expect(first).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByRole("textbox", { name: "Rule 1 id" })).toHaveValue("no-console")
+
+    await userEvent.click(screen.getByRole("button", { name: "Expand all" }))
+    expect(screen.getByRole("button", { name: "Rule 3, no-secrets" })).toHaveAttribute("aria-expanded", "true")
+    await userEvent.click(screen.getByRole("button", { name: "Collapse all" }))
+    expect(first).toHaveAttribute("aria-expanded", "false")
+
+    await userEvent.click(screen.getByRole("button", { name: "Add rule" }))
+    expect(screen.getByRole("button", { name: "Rule 4" })).toHaveAttribute("aria-expanded", "true")
+    await userEvent.type(screen.getByRole("textbox", { name: "Rule 4 id" }), "no-console")
+    // A duplicate id is a problem, so closing the row leaves it open.
+    expect(screen.getByText("Duplicate rule id no-console")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Rule 4, no-console" }))
+    expect(screen.getByRole("button", { name: "Rule 4, no-console" })).toHaveAttribute("aria-expanded", "true")
+  })
+
+  it("offers the rules library from an empty list", async () => {
+    mockApi(globalRoutes({ "GET /api/config/global": globalConfig({ llm: { connection: "openai" } }) }))
+    renderWithProviders(<App />, { route: "/configuration?tab=guidance" })
+
+    expect(await screen.findByText("No rules yet")).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Browse the library" })).toHaveAttribute("href", "/rules-library?plugAndPlay=true")
+    expect(screen.getByText("No language guidance")).toBeInTheDocument()
+    expect(screen.getByText("No custom reviewers")).toBeInTheDocument()
   })
 })
 
@@ -2847,12 +2899,18 @@ describe("Custom reviewers", { timeout: 20_000 }, () => {
     mockApi(globalRoutes({ "GET /api/config/global": globalConfig({ llm: { connection: "openai" }, reviewers }) }))
     renderWithProviders(<App />, { route: "/configuration?tab=guidance" })
 
-    await screen.findByRole("button", { name: "Remove reviewer 2" })
-    const [, second] = screen.getAllByLabelText("Try on a pull or merge request")
+    // Saved reviewers start closed, with a summary of each.
+    const apiRow = await screen.findByRole("button", { name: "Reviewer 2, API contracts" })
+    expect(apiRow).toHaveAttribute("aria-expanded", "false")
+    expect(screen.getAllByText("every file")).toHaveLength(2)
+    await userEvent.click(apiRow)
+    const second = screen.getByRole("textbox", { name: "Try on a pull or merge request" })
     await userEvent.type(second!, "https://github.com/acme/web/pull/7")
     await userEvent.click(screen.getByRole("button", { name: "Remove reviewer 1" }))
 
-    expect(screen.getByLabelText("Name")).toHaveValue("API contracts")
-    expect(screen.getByLabelText("Try on a pull or merge request")).toHaveValue("https://github.com/acme/web/pull/7")
+    // The row stays open under its new number, keeping what was typed.
+    expect(screen.getByRole("button", { name: "Reviewer 1, API contracts" })).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("API contracts")
+    expect(screen.getByRole("textbox", { name: "Try on a pull or merge request" })).toHaveValue("https://github.com/acme/web/pull/7")
   })
 })
