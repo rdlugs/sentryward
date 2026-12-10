@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest"
+import { useState } from "react"
+import { describe, expect, it, vi } from "vitest"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { App } from "@/App"
 import { jsonResponse, renderWithProviders } from "@/test/renderWithProviders"
 import { mockApi, personalWorkspace, testUser } from "@/test/apiRoutes"
+import { PrivacyPolicyForm } from "@/features/privacy/PrivacyPolicyForm"
+import type { PolicyLayer } from "@/features/privacy/api"
 
 const admin = { ...testUser, role: "admin" as const }
 const OPEN = { allowedProviders: [], allowedHosts: [], localOnly: false, retentionDays: null }
@@ -11,7 +14,16 @@ const OPEN = { allowedProviders: [], allowedHosts: [], localOnly: false, retenti
 const PRIVACY = {
   workspace: OPEN,
   instance: { ...OPEN, allowedProviders: ["anthropic", "ollama"], retentionDays: 90 },
-  effective: { localOnly: false, retentionDays: 90 },
+  effective: { localOnly: false, retentionDays: 90, allowedProviders: ["anthropic", "ollama"], allowedHosts: null },
+  stale: { allowedProviders: [], allowedHosts: [], retentionDays: false },
+}
+
+// A workspace policy saved before the instance narrowed past every value of it.
+const STALE = {
+  workspace: { ...OPEN, allowedProviders: ["openai"], allowedHosts: ["a.internal"], retentionDays: 90 },
+  instance: { ...OPEN, allowedProviders: ["anthropic"], allowedHosts: ["b.internal"], retentionDays: 30 },
+  effective: { localOnly: false, retentionDays: 30, allowedProviders: [], allowedHosts: [] },
+  stale: { allowedProviders: ["openai"], allowedHosts: ["a.internal"], retentionDays: true },
 }
 
 const ENTRY = {
@@ -113,6 +125,36 @@ describe("Privacy page", () => {
     expect(within(summary).getByText("90 days")).toBeInTheDocument()
     // Providers and retention both come from the instance here.
     expect(within(summary).getAllByText("Set by instance")).toHaveLength(2)
+  })
+
+  it("does not list providers or hosts a narrower instance has since blocked", async () => {
+    mockApi({ "GET /api/privacy": STALE })
+    renderWithProviders(<App />, { route: "/privacy" })
+
+    const summary = await screen.findByLabelText("Policy in effect")
+    expect(within(summary).queryByText("OpenAI")).not.toBeInTheDocument()
+    expect(within(summary).queryByText("a.internal")).not.toBeInTheDocument()
+    expect(within(summary).getByText(/No provider allowed/)).toBeInTheDocument()
+    expect(within(summary).getByText(/No host allowed/)).toBeInTheDocument()
+    expect(within(summary).getByText("30 days")).toBeInTheDocument()
+    expect(within(summary).getAllByText("Set by instance")).toHaveLength(3)
+  })
+
+  it("flags saved values a narrower instance left without effect before any save", async () => {
+    mockApi({ "GET /api/privacy": STALE })
+    renderWithProviders(<App />, { route: "/privacy" })
+
+    expect(await screen.findByText(/No longer allowed by the instance, so it has no\s+effect: OpenAI/)).toBeInTheDocument()
+    expect(screen.getByText(/Not covered by the instance's hosts, so it has no effect: a.internal/)).toBeInTheDocument()
+    expect(screen.getByText(/Longer than the instance limit \(30 days\)/)).toBeInTheDocument()
+
+    // Narrowing the value clears its warning.
+    const retention = screen.getByLabelText("Review data retention (days)")
+    await userEvent.clear(retention)
+    await userEvent.type(retention, "14")
+    expect(screen.queryByText(/Longer than the instance limit/)).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Remove a.internal" }))
+    expect(screen.queryByText(/Not covered by the instance's hosts/)).not.toBeInTheDocument()
   })
 
   it("disables providers the instance blocks", async () => {
@@ -274,5 +316,78 @@ describe("Instance admin pages", () => {
     renderWithProviders(<App />, { route: "/admin/settings?tab=audit" })
 
     expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument()
+  })
+})
+
+describe("Privacy policy form", () => {
+  const SAVED: PolicyLayer = { ...OPEN, allowedHosts: ["a.internal"] }
+  const ELSEWHERE: PolicyLayer = { ...OPEN, allowedHosts: ["b.internal"] }
+
+  // Stands in for the query: "Change elsewhere" is a refetch bringing another
+  // admin's save; onSave updates the values before resolving, as the mutation does.
+  function Harness(props: { onSave?: (layer: PolicyLayer) => PolicyLayer }) {
+    const [values, setValues] = useState(SAVED)
+    return (
+      <>
+        <button type="button" onClick={() => setValues(ELSEWHERE)}>
+          Change elsewhere
+        </button>
+        <PrivacyPolicyForm
+          scope="workspace"
+          values={values}
+          onSave={async ({ auditRetentionDays: _audit, allowDirectMemberAdd: _direct, ...layer }) =>
+            setValues(props.onSave ? props.onSave(layer) : layer)
+          }
+        />
+      </>
+    )
+  }
+
+  async function addHost(host: string) {
+    await userEvent.type(screen.getByRole("textbox", { name: "Allowed hosts" }), `${host}{Enter}`)
+  }
+
+  it("keeps unsaved edits when the policy changes elsewhere, and loads the latest on request", async () => {
+    mockApi({})
+    renderWithProviders(<Harness />)
+
+    await addHost("c.internal")
+    await userEvent.click(screen.getByRole("button", { name: "Change elsewhere" }))
+
+    expect(screen.getByText(/These settings were changed elsewhere/)).toBeInTheDocument()
+    expect(screen.getByText("c.internal")).toBeInTheDocument()
+    expect(screen.getByText("a.internal")).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "Load latest" }))
+    expect(screen.queryByText(/These settings were changed elsewhere/)).not.toBeInTheDocument()
+    expect(screen.queryByText("c.internal")).not.toBeInTheDocument()
+    expect(screen.getByText("b.internal")).toBeInTheDocument()
+  })
+
+  it("follows a change elsewhere silently while there are no edits", async () => {
+    mockApi({})
+    renderWithProviders(<Harness />)
+
+    expect(await screen.findByText("a.internal")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Change elsewhere" }))
+
+    expect(screen.getByText("b.internal")).toBeInTheDocument()
+    expect(screen.queryByText(/These settings were changed elsewhere/)).not.toBeInTheDocument()
+  })
+
+  it("takes its own save's answer without calling it a change elsewhere", async () => {
+    mockApi({})
+    // The server normalises hosts, so the answer differs from what was sent.
+    const onSave = vi.fn((layer: PolicyLayer) => ({ ...layer, allowedHosts: layer.allowedHosts.map((host) => host.toLowerCase()) }))
+    renderWithProviders(<Harness onSave={onSave} />)
+
+    await addHost("C.Internal")
+    await userEvent.click(screen.getByRole("button", { name: "Save privacy settings" }))
+
+    // Asserted on the form rather than the toast: earlier tests' toasts share sonner's store.
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    expect(await screen.findByText("c.internal")).toBeInTheDocument()
+    expect(screen.queryByText(/These settings were changed elsewhere/)).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save privacy settings" })).toBeDisabled()
   })
 })

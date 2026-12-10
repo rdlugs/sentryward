@@ -4,10 +4,9 @@ import { LLM_PROVIDERS } from "@/features/llm-connections/providers"
 import { plural } from "@/lib/plural"
 import type { WorkspacePrivacy } from "./api"
 
-// An empty list allows everything. Saving checks that a workspace list stays
-// within the instance's, so a set workspace list is the narrower one.
-function narrower<T>(instance: T[], workspace: T[]): T[] {
-  return workspace.length ? workspace : instance
+// Shown when both layers restrict and have nothing in common: every review fails.
+function NoneAllowed(props: { children: ReactNode }) {
+  return <span className="text-destructive">{props.children}</span>
 }
 
 function Row(props: { label: string; byInstance: boolean; children: ReactNode }) {
@@ -29,12 +28,15 @@ function Row(props: { label: string; byInstance: boolean; children: ReactNode })
 // What reviews in this workspace actually run under: the stricter of the
 // instance and workspace layers, as the worker computes it.
 export function PolicySummary({ data }: { data: WorkspacePrivacy }) {
-  const { instance, workspace, effective } = data
-  const providers = narrower(instance.allowedProviders, workspace.allowedProviders)
-  const hosts = narrower(instance.allowedHosts, workspace.allowedHosts)
-  // The instance is the source when it restricts and the workspace adds nothing narrower.
-  const providersByInstance = instance.allowedProviders.length > 0 && !workspace.allowedProviders.length
-  const hostsByInstance = instance.allowedHosts.length > 0 && !workspace.allowedHosts.length
+  const { instance, workspace, effective, stale } = data
+  const providers = effective.allowedProviders
+  const hosts = effective.allowedHosts
+  // The instance is the source when it restricts and the workspace list is
+  // either empty or was cut down by a later, narrower instance policy.
+  const providersByInstance =
+    instance.allowedProviders.length > 0 && (!workspace.allowedProviders.length || stale.allowedProviders.length > 0)
+  const hostsByInstance =
+    instance.allowedHosts.length > 0 && (!workspace.allowedHosts.length || stale.allowedHosts.length > 0)
   const retentionByInstance =
     effective.retentionDays !== null &&
     effective.retentionDays === instance.retentionDays &&
@@ -43,7 +45,9 @@ export function PolicySummary({ data }: { data: WorkspacePrivacy }) {
   return (
     <dl aria-label="Policy in effect" className="divide-y">
       <Row label="Providers" byInstance={providersByInstance}>
-        {providers.length ? (
+        {providers === null ? (
+          <span>Any provider</span>
+        ) : providers.length ? (
           providers.map((provider) => {
             const { icon: Icon, label } = LLM_PROVIDERS[provider]
             return (
@@ -54,18 +58,20 @@ export function PolicySummary({ data }: { data: WorkspacePrivacy }) {
             )
           })
         ) : (
-          <span>Any provider</span>
+          <NoneAllowed>No provider allowed: the workspace and instance lists have none in common</NoneAllowed>
         )}
       </Row>
       <Row label="Hosts" byInstance={hostsByInstance}>
-        {hosts.length ? (
+        {hosts === null ? (
+          <span>Any host</span>
+        ) : hosts.length ? (
           hosts.map((host) => (
             <Badge key={host} variant="outline" className="font-mono font-normal">
               {host}
             </Badge>
           ))
         ) : (
-          <span>Any host</span>
+          <NoneAllowed>No host allowed: the workspace and instance lists have none in common</NoneAllowed>
         )}
       </Row>
       <Row label="Local only" byInstance={instance.localOnly}>

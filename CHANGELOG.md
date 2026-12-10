@@ -29,6 +29,22 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   allow an incremental review on the next push. The forge
   adapters gain `fileCommits`, `blameLines` and `mergeBase`.
 
+### Fixed
+
+- Privacy policy after the instance narrows it (#347, #349): a workspace's
+  saved providers, hosts or retention that a later instance policy no longer
+  allows are kept, but:
+  - The **In effect** card shows what both layers allow together, computed by
+    the server (`GET /api/privacy` gains `effective.allowedProviders` and
+    `effective.allowedHosts`, null when neither layer restricts), says plainly
+    when no provider or host is left, and marks the instance as the source.
+  - The workspace form flags those values inline when it loads (from the new
+    `stale` field of `GET /api/privacy`), so the admin learns they have no
+    effect and must be removed before an unrelated save is refused on them.
+- The privacy forms (workspace and instance settings) no longer discard
+  unsaved edits when the policy changes elsewhere and the page refetches
+  (#348): the edits are kept, with a notice and a **Load latest** button.
+
 ## [0.6.0] - 2026-12-10
 
 Sentryward remains pre-1.0, and this release has two breaking changes for API

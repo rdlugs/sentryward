@@ -52,6 +52,7 @@ function PolicyTab({ canManage }: { canManage: boolean }) {
             scope="workspace"
             values={data.workspace}
             instance={data.instance}
+            stale={data.stale}
             readOnly={!canManage}
             onSave={({ auditRetentionDays: _audit, allowDirectMemberAdd: _direct, ...layer }) => save.mutateAsync(layer)}
           />

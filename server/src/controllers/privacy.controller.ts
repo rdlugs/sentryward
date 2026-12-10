@@ -11,7 +11,13 @@ import {
   instanceSettingsSchema,
   privacyLayerSchema,
 } from "../schemas/privacy.schema.ts";
-import { instancePolicy, mergePolicy, patternCovers, workspacePolicy } from "../services/privacyPolicy.ts";
+import {
+  effectiveLists,
+  instancePolicy,
+  mergePolicy,
+  outsideInstance,
+  workspacePolicy,
+} from "../services/privacyPolicy.ts";
 
 // An export is one response; past this many rows the caller narrows the range.
 const EXPORT_CAP = 100_000;
@@ -103,7 +109,13 @@ async function workspacePrivacyBody(workspaceId: string) {
       localOnly: instance.localOnly,
       retentionDays: instance.retentionDays,
     },
-    effective: { localOnly: effective.localOnly, retentionDays: effective.retentionDays },
+    effective: {
+      localOnly: effective.localOnly,
+      retentionDays: effective.retentionDays,
+      ...effectiveLists(instance, workspace),
+    },
+    // Saved before the instance narrowed: shown on the form as having no effect.
+    stale: outsideInstance(instance, workspace),
   };
 }
 
@@ -117,18 +129,15 @@ export async function getWorkspacePrivacy(req: Request, res: Response) {
 export async function updateWorkspacePrivacy(req: Request, res: Response) {
   const data = privacyLayerSchema.parse(req.body);
   const instance = await instancePolicy();
+  const outside = outsideInstance(instance, data);
   const errors: Record<string, string[]> = {};
-  if (instance.allowedProviders.length) {
-    const outside = data.allowedProviders.filter((provider) => !instance.allowedProviders.includes(provider));
-    if (outside.length) {
-      errors.allowedProviders = [`Not allowed on this instance: ${outside.join(", ")}`];
-    }
+  if (outside.allowedProviders.length) {
+    errors.allowedProviders = [`Not allowed on this instance: ${outside.allowedProviders.join(", ")}`];
   }
-  if (instance.allowedHosts.length) {
-    const outside = data.allowedHosts.filter((host) => !instance.allowedHosts.some((outer) => patternCovers(outer, host)));
-    if (outside.length) errors.allowedHosts = [`Not allowed on this instance: ${outside.join(", ")}`];
+  if (outside.allowedHosts.length) {
+    errors.allowedHosts = [`Not allowed on this instance: ${outside.allowedHosts.join(", ")}`];
   }
-  if (instance.retentionDays !== null && data.retentionDays !== null && data.retentionDays > instance.retentionDays) {
+  if (outside.retentionDays) {
     const days = instance.retentionDays === 1 ? "1 day" : `${instance.retentionDays} days`;
     errors.retentionDays = [`Must be at most ${days} (the instance limit)`];
   }

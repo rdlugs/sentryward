@@ -5,10 +5,12 @@ import { csvField, csvRow } from "../src/lib/csv.ts";
 import {
   checkModel,
   connectionTarget,
+  effectiveLists,
   guardModels,
   hostMatches,
   mergePolicy,
   OPEN_LAYER,
+  outsideInstance,
   patternCovers,
   POLICY_PREFIX,
   shorterRetention,
@@ -87,6 +89,60 @@ describe("patternCovers", () => {
     expect(patternCovers("*.eu.example.com", "*.example.com")).toBe(false);
     expect(patternCovers("llm.example.com:8080", "llm.example.com")).toBe(false);
     expect(patternCovers("llm.example.com", "other.example.com")).toBe(false);
+  });
+});
+
+describe("effectiveLists", () => {
+  const lists = (instance: Partial<PolicyLayer>, workspace: Partial<PolicyLayer>) =>
+    effectiveLists({ ...OPEN_LAYER, ...instance }, { ...OPEN_LAYER, ...workspace });
+
+  it("is unrestricted when neither layer restricts", () => {
+    expect(lists({}, {})).toEqual({ allowedProviders: null, allowedHosts: null });
+  });
+
+  it("takes the one layer that restricts", () => {
+    expect(lists({ allowedProviders: ["anthropic"] }, { allowedHosts: ["a.lan"] })).toEqual({
+      allowedProviders: ["anthropic"],
+      allowedHosts: ["a.lan"],
+    });
+  });
+
+  it("intersects both layers' lists", () => {
+    expect(
+      lists({ allowedProviders: ["anthropic", "ollama"], allowedHosts: ["*.lan"] }, { allowedProviders: ["ollama", "openai"], allowedHosts: ["a.lan", "b.com"] }),
+    ).toEqual({ allowedProviders: ["ollama"], allowedHosts: ["a.lan"] });
+  });
+
+  it("narrows a wildcard by an exact host in either layer", () => {
+    expect(lists({ allowedHosts: ["a.example.com"] }, { allowedHosts: ["*.example.com"] }).allowedHosts).toEqual([
+      "a.example.com",
+    ]);
+    expect(lists({ allowedHosts: ["*.example.com"] }, { allowedHosts: ["a.example.com"] }).allowedHosts).toEqual([
+      "a.example.com",
+    ]);
+  });
+
+  it("is empty when the lists do not overlap", () => {
+    expect(
+      lists({ allowedProviders: ["anthropic"], allowedHosts: ["b.internal"] }, { allowedProviders: ["openai"], allowedHosts: ["a.internal"] }),
+    ).toEqual({ allowedProviders: [], allowedHosts: [] });
+  });
+});
+
+describe("outsideInstance", () => {
+  it("lists the workspace values the instance does not allow", () => {
+    expect(
+      outsideInstance(
+        { ...OPEN_LAYER, allowedProviders: ["anthropic"], allowedHosts: ["*.lan"], retentionDays: 30 },
+        { ...OPEN_LAYER, allowedProviders: ["anthropic", "openai"], allowedHosts: ["a.lan", "b.com"], retentionDays: 90 },
+      ),
+    ).toEqual({ allowedProviders: ["openai"], allowedHosts: ["b.com"], retentionDays: true });
+  });
+
+  it("finds nothing outside an open instance", () => {
+    expect(
+      outsideInstance(OPEN_LAYER, { ...OPEN_LAYER, allowedProviders: ["openai"], allowedHosts: ["b.com"], retentionDays: 90 }),
+    ).toEqual({ allowedProviders: [], allowedHosts: [], retentionDays: false });
   });
 });
 
