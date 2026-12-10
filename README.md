@@ -67,6 +67,7 @@ statuses. The dashboard tracks reviews and findings across runs.
   [Ollama](#ollama) ·
   [`.sentryward.yaml`](#sentrywardyaml-reference) ·
   [review rules](#review-rules) ·
+  [rules library](#rules-library) ·
   [rule suggestions](#rule-suggestions) ·
   [static analysis findings](#static-analysis-findings)
 - **[Privacy and data](#privacy-and-data):**
@@ -2135,6 +2136,41 @@ browser accepts lookarounds and backreferences that RE2 rejects. Dashboard rules
 are not visible in the repository, so the inline comment for a rule finding
 includes the rule's description and paths in a collapsed **📏 Rule** block.
 
+### Rules library
+
+**Workspace → Rules library** is a catalog of ready-made rules, grouped into
+packs (security hardening, testing, observability, React, Node.js/Express,
+Python, Go, PHP/Laravel), to copy into your own rules instead of writing them
+from scratch. Filter by severity, language, pack, or **plug and play** (rules
+that work unchanged in any codebase), or search. Each rule shows why it
+matters, the instructions the review checks, bad and good examples where they
+help, and its `paths` and `pattern` when it has them. A rule with a pattern is
+checked without a model, like any pattern rule. The empty Team rules list on
+the Review settings page links here.
+
+Every member can browse; owners and admins can add.
+
+- **Add to my rules** copies a rule to any mix of the global settings,
+  repositories and [folders](#folder-settings), all or nothing. Repositories
+  that follow the global settings are listed but can't be picked, since their
+  own rules would be ignored.
+- **Add pack** copies a pack's rules to one place, leaving out any you untick.
+  Rules whose id is already there are skipped and reported, so adding a pack
+  again only adds what is missing.
+- The copy is an ordinary rule: edit or delete it in Review settings. Adding
+  goes through the same checks as saving the settings by hand (rule count and
+  size limits, rules a global rule would push out).
+- The library records where each rule was copied and from which library
+  version (the `library_rule_adoptions` table). A copy that was deleted or
+  renamed, or whose folder is gone, no longer shows as added.
+
+Packs are YAML files in `server/src/review/library/packs/`, one per pack,
+checked at startup and in tests: each rule must pass the same validation as a
+rule saved by hand (RE2 patterns included), ids must be unique across packs,
+and each pack must fit the rule limits on its own. To add a rule, add an entry
+to a pack with `version: 1`; bump `version` whenever you change what a copy
+would hold.
+
 ### Rule suggestions
 
 Sentryward can draft rules from what your reviewers keep asking for. Owners and
@@ -2653,6 +2689,23 @@ rate limited (20 requests per 15 minutes per IP).
 | GET    | `/api/backlog/stats?repoId=` | Open items: `{ open, bySeverity, byAge }`, with age buckets `week`, `month`, `quarter` and `older` by when the finding was first raised |
 | GET    | `/api/backlog/:id` | One item, plus `sourceReviewId` (the latest stored review of the change it shipped in, or `null`) |
 | PATCH  | `/api/backlog/:id` | `{ "state": "dismissed", "note"? }` or `{ "state": "open" }`. `resolved` is only set by a merge |
+
+</details>
+
+<details>
+<summary>Rules library</summary>
+
+Reading is open to every workspace member; adding needs owner or admin. A
+target is `"global"`, `{ "repositoryId" }` or `{ "repositoryId", "path" }` for
+a folder. See [Rules library](#rules-library).
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| GET    | `/api/rules/library?q=&severity=&language=&pack=&plugAndPlay=&page=` | Matching rules, 24 per page, with `total`, `facets` (counts per severity, language and pack, each ignoring its own filter) and `packs`. Each rule lists `addedTo`, the places it was copied that still hold it. A language filter keeps rules for any language |
+| GET    | `/api/rules/library/packs` | Every pack with its rules |
+| GET    | `/api/rules/library/:id` | The rule's detail: `why`, `instructions`, `paths`, `pattern`, `goodExample`, `badExample` and `addedTo` |
+| POST   | `/api/rules/library/:id/add` | `{ "targets": [target, ...] }` (1-20). Copies the rule to every target in one transaction; 400 for an id already there or a limit, 404 for an unknown repository or folder, 409 for a repository that follows the global config |
+| POST   | `/api/rules/library/packs/:pack/add` | `{ "target", "exclude": [ruleId, ...] }`. Copies the pack's rules, less those excluded, to one target and returns `{ targetKey, added, alreadyPresent }` |
 
 </details>
 

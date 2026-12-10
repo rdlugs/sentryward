@@ -1,0 +1,89 @@
+id: react
+title: React
+description: Hooks, effects, rendering and safe HTML in React components.
+rules:
+  - id: react-hook-dependencies
+    version: 1
+    title: Complete hook dependency lists
+    why: A missing dependency makes an effect or memo use stale values; an unstable one makes it run on every render.
+    instructions: >-
+      useEffect, useMemo and useCallback dependency arrays must list every value from the component scope
+      that the callback reads, and should not list objects or functions recreated on every render without
+      memoizing them. Flag missing or unstable dependencies.
+    severity: major
+    category: bug
+    languages: [javascript, typescript]
+    paths: ["**/*.{jsx,tsx,js,ts}"]
+    plug_and_play: true
+
+  - id: react-effect-cleanup
+    version: 1
+    title: Clean up effects
+    why: Subscriptions, timers and listeners left behind after unmount leak memory and update unmounted components.
+    instructions: >-
+      An effect that subscribes, starts a timer or interval, adds an event listener or starts a request whose
+      result sets state must return a cleanup that undoes it (unsubscribe, clear, remove, abort).
+    severity: major
+    category: bug
+    languages: [javascript, typescript]
+    paths: ["**/*.{jsx,tsx,js,ts}"]
+    plug_and_play: true
+    bad_example: |
+      useEffect(() => {
+        window.addEventListener("resize", onResize)
+      }, [])
+    good_example: |
+      useEffect(() => {
+        window.addEventListener("resize", onResize)
+        return () => window.removeEventListener("resize", onResize)
+      }, [])
+
+  - id: react-no-dangerous-html
+    version: 1
+    title: Avoid dangerouslySetInnerHTML
+    why: Rendering raw HTML bypasses React's escaping and is the usual way XSS gets into a React app.
+    instructions: Avoid `dangerouslySetInnerHTML`; if raw HTML is unavoidable, sanitize it first and say where it comes from.
+    severity: major
+    category: security
+    languages: [javascript, typescript]
+    paths: ["**/*.{jsx,tsx}"]
+    plug_and_play: true
+    pattern: 'dangerouslySetInnerHTML'
+
+  - id: react-stable-keys
+    version: 1
+    title: Use stable list keys
+    why: Index keys make React reuse the wrong component state when items are inserted, removed or reordered.
+    instructions: Use a stable id as the key of list items, not the array index.
+    severity: minor
+    category: bug
+    languages: [javascript, typescript]
+    paths: ["**/*.{jsx,tsx}"]
+    plug_and_play: true
+    pattern: 'key=\{\s*(index|idx|i)\s*\}'
+
+  - id: react-no-derived-state-effect
+    version: 1
+    title: Derive state instead of syncing it in effects
+    why: Copying props or other state into state with an effect renders twice and drifts out of sync.
+    instructions: >-
+      Flag effects whose only job is to set state computed from props or other state. Compute the value
+      during render (with useMemo if it is expensive) instead.
+    severity: minor
+    category: maintainability
+    languages: [javascript, typescript]
+    paths: ["**/*.{jsx,tsx,js,ts}"]
+    plug_and_play: true
+
+  - id: react-accessible-click-targets
+    version: 1
+    title: Make click targets accessible
+    why: A clickable div cannot be reached with the keyboard or understood by screen readers.
+    instructions: >-
+      Elements with click handlers must be buttons or links, or have a role, tabIndex and keyboard handler.
+      Flag onClick on div, span and similar elements without them.
+    severity: minor
+    category: bug
+    languages: [javascript, typescript]
+    paths: ["**/*.{jsx,tsx}"]
+    plug_and_play: true

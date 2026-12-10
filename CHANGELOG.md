@@ -10,6 +10,22 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Rules library: **Workspace → Rules library** is a catalog of 47 ready-made
+  rules in eight packs (security hardening, testing, observability, React,
+  Node.js/Express, Python, Go, PHP/Laravel), with search and filters for
+  severity, language, pack and plug-and-play. Each rule shows why it matters,
+  its instructions, bad and good examples, and its paths and pattern. Owners
+  and admins copy a rule to any mix of the global settings, repositories and
+  folders, all or nothing, or add a whole pack to one place, leaving out the
+  rules they untick and skipping ids already there. A copy is an ordinary rule
+  and goes through the same checks as a settings save. Where each rule was
+  copied, and from which library version, is kept in the new
+  `library_rule_adoptions` table. Packs are YAML files in
+  `server/src/review/library/packs/`, checked at startup and in tests.
+  Endpoints: `GET /api/rules/library`, `GET /api/rules/library/packs`,
+  `GET /api/rules/library/:id`, `POST /api/rules/library/:id/add`,
+  `POST /api/rules/library/packs/:pack/add`. The empty Team rules list links to
+  the library.
 - Linked repositories: `review.linked_repositories` (a repository's Files tab
   in Review settings, or `.sentryward.yaml`) lets a review read up to three other
   repositories of the same workspace as read-only context, at their default

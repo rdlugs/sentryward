@@ -1,0 +1,80 @@
+id: python
+title: Python
+description: Common Python pitfalls in error handling, defaults and unsafe calls.
+rules:
+  - id: python-no-bare-except
+    version: 1
+    title: No bare except
+    why: A bare except also catches KeyboardInterrupt and SystemExit and hides every bug inside the block.
+    instructions: Catch a specific exception class instead of a bare `except:`.
+    severity: major
+    category: reliability
+    languages: [python]
+    paths: ["**/*.py"]
+    plug_and_play: true
+    pattern: '^\s*except\s*:'
+
+  - id: python-no-mutable-defaults
+    version: 1
+    title: No mutable default arguments
+    why: A default list or dict is created once and shared by every call, so state leaks between calls.
+    instructions: Use None as the default and create the list, dict or set inside the function.
+    severity: major
+    category: bug
+    languages: [python]
+    paths: ["**/*.py"]
+    plug_and_play: true
+    pattern: 'def\s+\w+\(.*=\s*(\[\]|\{\}|set\(\)|dict\(\)|list\(\))'
+    bad_example: |
+      def add(item, items=[]):
+    good_example: |
+      def add(item, items=None):
+          items = [] if items is None else items
+
+  - id: python-no-eval
+    version: 1
+    title: No eval or exec
+    why: eval and exec run arbitrary code; on any input that is not fully trusted they are remote code execution.
+    instructions: Do not use `eval` or `exec`; parse the input (ast.literal_eval, json) or dispatch through an explicit mapping.
+    severity: critical
+    category: security
+    languages: [python]
+    paths: ["**/*.py"]
+    plug_and_play: true
+    pattern: '(^|[^.\w])(eval|exec)\('
+
+  - id: python-no-shell-true
+    version: 1
+    title: No subprocess with shell=True
+    why: shell=True passes the command through a shell, so any interpolated value can inject commands.
+    instructions: Call subprocess with an argument list and without `shell=True`.
+    severity: critical
+    category: security
+    languages: [python]
+    paths: ["**/*.py"]
+    plug_and_play: true
+    pattern: 'shell\s*=\s*True'
+
+  - id: python-safe-deserialization
+    version: 1
+    title: Deserialize untrusted data safely
+    why: pickle and yaml.load with the default loader can construct arbitrary objects and run code.
+    instructions: >-
+      Do not unpickle or yaml.load data that could come from outside the process. Use json, or
+      yaml.safe_load / SafeLoader. Flag pickle.load(s), marshal and yaml.load without a safe loader on such data.
+    severity: critical
+    category: security
+    languages: [python]
+    plug_and_play: true
+
+  - id: python-http-timeouts
+    version: 1
+    title: Set timeouts on HTTP calls
+    why: requests and httpx calls without a timeout can hang a worker forever when the other side stalls.
+    instructions: >-
+      Outgoing HTTP calls (requests, httpx, aiohttp, urllib) must set a timeout, directly or through a
+      shared session or client that has one.
+    severity: minor
+    category: reliability
+    languages: [python]
+    plug_and_play: true

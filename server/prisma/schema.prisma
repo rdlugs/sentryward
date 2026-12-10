@@ -116,6 +116,7 @@ model Workspace {
   llmRequestLogs  LlmRequestLog[]
   budgetAlerts    BudgetAlert[]
   ruleSuggestions RuleSuggestion[]
+  libraryRuleAdoptions LibraryRuleAdoption[]
 
   @@map("workspaces")
 }
@@ -462,6 +463,7 @@ model Repository {
   changeStates   ChangeState[]
   reviewComments ReviewComment[]
   ruleSuggestions RuleSuggestion[]
+  libraryRuleAdoptions LibraryRuleAdoption[]
 
   @@unique([connectionId, externalId])
   // Trigram index for the reviews search, which matches the path anywhere and
@@ -901,6 +903,40 @@ model RuleSuggestion {
 
   @@index([workspaceId, status, createdAt])
   @@map("rule_suggestions")
+}
+
+// A rule copied from the rules library (review/library/) into a settings
+// layer, so the library can show where it was added and later offer the
+// library's newer versions. The copy itself lives in that layer's settings like
+// any other rule; a row whose rule is no longer there (deleted, renamed, its
+// folder removed) is ignored on read rather than cleaned up on every save.
+model LibraryRuleAdoption {
+  id             String   @id @default(uuid()) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  // Null for the workspace's global settings.
+  repositoryId   String?  @map("repository_id") @db.Uuid
+  // A folder of that repository (Repository.directories), or null for the
+  // repository's own settings.
+  directoryPath  String?  @map("directory_path")
+  // "global", "<repositoryId>" or "<repositoryId>:<folder>": one key, so the
+  // unique constraint holds without relying on how NULLs compare.
+  targetKey      String   @map("target_key")
+  // The id of the copy in that layer; copies keep the library rule's id.
+  ruleId         String   @map("rule_id")
+  libraryRuleId  String   @map("library_rule_id")
+  libraryVersion Int      @map("library_version")
+  addedById      String?  @map("added_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  workspace  Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  repository Repository? @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, targetKey, ruleId])
+  // Postgres does not index foreign keys; without this, deleting a repository
+  // scans every adoption to cascade.
+  @@index([repositoryId])
+  @@map("library_rule_adoptions")
 }
 
 enum RememberRequestStatus {

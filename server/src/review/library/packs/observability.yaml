@@ -1,0 +1,73 @@
+id: observability
+title: Observability
+description: Errors that keep their context and logs that can be searched.
+featured: true
+rules:
+  - id: errors-keep-context
+    version: 1
+    title: Keep the cause when rethrowing
+    why: An error rethrown without its cause loses the stack trace and message that explain what went wrong.
+    instructions: >-
+      When code catches an error and throws a new one, it must keep the original as the cause (`cause`,
+      `%w`, `raise ... from err`, chained exceptions) and add what it was doing. Flag rethrows that drop
+      the original error.
+    severity: major
+    category: reliability
+    plug_and_play: true
+    bad_example: |
+      catch (err) {
+        throw new Error("payment failed")
+      }
+    good_example: |
+      catch (err) {
+        throw new Error(`charging order ${order.id} failed`, { cause: err })
+      }
+
+  - id: no-swallowed-errors
+    version: 1
+    title: Do not swallow errors
+    why: An empty catch hides failures until they surface somewhere else, much harder to trace.
+    instructions: >-
+      Flag catch or except blocks that ignore the error entirely (empty, or only a comment) and handlers
+      that return a default value without logging or reporting the error. Deliberate ignores need a
+      comment saying why the error is expected and safe.
+    severity: major
+    category: reliability
+    plug_and_play: true
+
+  - id: structured-logging
+    version: 1
+    title: Log with structured fields
+    why: Values packed into a message string cannot be filtered, grouped or alerted on.
+    instructions: >-
+      New log calls should pass identifiers and values as structured fields (an object, keyword arguments,
+      key/value pairs) rather than interpolating them into the message, when the project's logger supports it.
+    severity: minor
+    category: maintainability
+    plug_and_play: true
+    bad_example: |
+      log.info(`order ${orderId} shipped to ${country}`)
+    good_example: |
+      log.info("order shipped", { orderId, country })
+
+  - id: log-levels-match
+    version: 1
+    title: Use the log level that fits
+    why: Errors logged as info are missed by alerts; routine events logged as errors drown the real ones.
+    instructions: >-
+      Failures that need attention are logged at error or warn level, routine events at info or debug.
+      Flag new log calls whose level clearly does not match what they report.
+    severity: info
+    category: maintainability
+    plug_and_play: true
+
+  - id: no-console-debug-output
+    version: 1
+    title: No leftover console debugging
+    why: Debug output left in application code clutters logs and can leak data; the project logger should be used instead.
+    instructions: Remove `console.log` and `console.debug` debugging output, or use the project's logger.
+    severity: minor
+    category: maintainability
+    languages: [javascript, typescript]
+    paths: ["src/**/*.{js,jsx,ts,tsx,mjs,cjs}"]
+    pattern: '\bconsole\.(log|debug)\('

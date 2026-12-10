@@ -1,0 +1,84 @@
+id: go
+title: Go
+description: Error handling, resource cleanup and goroutines in Go services.
+rules:
+  - id: go-check-errors
+    version: 1
+    title: Handle every error
+    why: An error assigned to _ or never checked lets the program carry on with a zero value as if nothing failed.
+    instructions: >-
+      Flag returned errors that are discarded (assigned to _, or a call whose error result is ignored)
+      unless a comment explains why the error cannot matter. Deferred Close on read-only resources is fine.
+    severity: major
+    category: bug
+    languages: [go]
+    plug_and_play: true
+
+  - id: go-wrap-errors
+    version: 1
+    title: Wrap errors with context
+    why: A bare `return err` from deep in the stack produces messages like "EOF" with no clue where they came from.
+    instructions: >-
+      When returning an error from a call, add what was being done with fmt.Errorf and %w (not %v, which
+      breaks errors.Is and errors.As).
+    severity: minor
+    category: maintainability
+    languages: [go]
+    plug_and_play: true
+    bad_example: |
+      if err != nil {
+          return err
+      }
+    good_example: |
+      if err != nil {
+          return fmt.Errorf("load config %s: %w", path, err)
+      }
+
+  - id: go-propagate-context
+    version: 1
+    title: Pass the request context down
+    why: context.Background() in request code ignores cancellation and deadlines, so work continues after the client is gone.
+    instructions: >-
+      Functions that do I/O on behalf of a request should take a context.Context as the first parameter and
+      pass it on. Flag context.Background() or context.TODO() in code that has a request context available.
+    severity: minor
+    category: reliability
+    languages: [go]
+    plug_and_play: true
+
+  - id: go-close-bodies
+    version: 1
+    title: Close response bodies and rows
+    why: An unclosed http.Response body or sql.Rows leaks connections until the pool runs dry.
+    instructions: >-
+      After checking the error, http.Response bodies, sql.Rows and files must be closed, usually with defer.
+      Flag paths, including early returns, that leave them open.
+    severity: major
+    category: reliability
+    languages: [go]
+    plug_and_play: true
+
+  - id: go-no-goroutine-leaks
+    version: 1
+    title: Give every goroutine a way to stop
+    why: A goroutine blocked forever on a channel or loop leaks memory and keeps resources open.
+    instructions: >-
+      New goroutines must end: through context cancellation, a closed channel, or a bounded task. Flag
+      goroutines that can block forever on a send or receive no one will match, and unbounded goroutine
+      creation per request without a limit.
+    severity: major
+    category: reliability
+    languages: [go]
+    plug_and_play: true
+
+  - id: go-no-panic-for-errors
+    version: 1
+    title: Return errors instead of panicking
+    why: A panic in library or request code takes down the whole process for a recoverable problem.
+    instructions: >-
+      Outside main and init, and impossible-state assertions, return an error instead of calling panic or
+      log.Fatal. Flag new panics on input or I/O errors.
+    severity: major
+    category: reliability
+    languages: [go]
+    plug_and_play: true

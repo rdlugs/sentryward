@@ -1,0 +1,99 @@
+id: security
+title: Security hardening
+description: Input validation, authorization checks, secrets and transport security. Works in any codebase.
+featured: true
+rules:
+  - id: no-secrets-in-logs
+    version: 1
+    title: Keep secrets out of logs
+    why: Logs are copied to many systems and kept for a long time, and they are read by people who should never see a password, token or key.
+    instructions: >-
+      Do not log secrets. Flag log, print or error-message calls that include passwords, API keys, tokens,
+      session ids, private keys, full authorization headers, or whole request or config objects that are
+      likely to contain them. Redact or omit the value instead.
+    severity: critical
+    category: security
+    plug_and_play: true
+    bad_example: |
+      logger.info("login", { email, password })
+    good_example: |
+      logger.info("login", { email })
+
+  - id: authz-on-new-endpoints
+    version: 1
+    title: Check authorization on new endpoints
+    why: A route that authenticates the caller but never checks what they may access lets any signed-in user read or change someone else's data.
+    instructions: >-
+      Every new or changed endpoint, handler or mutation that reads or writes user-owned data must check that
+      the caller is allowed to access that specific record (ownership, membership or role), not only that
+      they are signed in. Flag lookups by an id taken from the request that are not scoped to the caller.
+    severity: critical
+    category: security
+    plug_and_play: true
+    bad_example: |
+      const invoice = await db.invoice.findUnique({ where: { id: req.params.id } })
+    good_example: |
+      const invoice = await db.invoice.findFirst({ where: { id: req.params.id, accountId: req.user.accountId } })
+
+  - id: validate-untrusted-input
+    version: 1
+    title: Validate untrusted input at the boundary
+    why: Request bodies, query strings, headers, webhooks and files are attacker-controlled; unchecked values reach queries, file paths and business logic.
+    instructions: >-
+      Input from outside the process (HTTP requests, message queues, webhooks, uploaded files, environment
+      the user controls) must be validated for type, length and allowed values before use. Flag new code
+      that passes such input to queries, file paths, shell commands, redirects or business logic without a
+      schema or explicit checks.
+    severity: major
+    category: security
+    plug_and_play: true
+
+  - id: no-sql-string-building
+    version: 1
+    title: Never build SQL from strings
+    why: Concatenating or interpolating values into SQL is the classic injection bug, and one call site is enough.
+    instructions: >-
+      Do not build SQL, or other query languages, by concatenating or interpolating values. Use bound
+      parameters or the query builder's placeholders. Flag raw queries that embed variables, including
+      table or column names taken from input without an allow-list.
+    severity: critical
+    category: security
+    plug_and_play: true
+    bad_example: |
+      db.query(`SELECT * FROM users WHERE email = '${email}'`)
+    good_example: |
+      db.query("SELECT * FROM users WHERE email = $1", [email])
+
+  - id: no-disabled-tls-verification
+    version: 1
+    title: Do not disable TLS certificate checks
+    why: Turning off certificate verification makes every connection open to interception, and it tends to ship to production from a local workaround.
+    instructions: Do not disable TLS certificate verification; fix the trust store or pass the right CA instead.
+    severity: critical
+    category: security
+    plug_and_play: true
+    pattern: 'rejectUnauthorized\s*:\s*false|verify\s*=\s*False|InsecureSkipVerify\s*:\s*true|CURLOPT_SSL_VERIFYPEER\s*,\s*(false|0)|NODE_TLS_REJECT_UNAUTHORIZED'
+
+  - id: no-hardcoded-credentials
+    version: 1
+    title: No hard-coded credentials
+    why: A credential in the repository is readable by everyone with access to it, forever, through history.
+    instructions: >-
+      Do not commit passwords, API keys, tokens, private keys or connection strings with credentials in
+      code or config. Read them from the environment or a secret manager. Obvious placeholders and test
+      fixtures that cannot authenticate anywhere are fine.
+    severity: critical
+    category: security
+    plug_and_play: true
+
+  - id: strong-password-hashing
+    version: 1
+    title: Hash passwords with a slow, salted algorithm
+    why: Fast hashes like MD5 and SHA-1 let a leaked table be cracked in hours.
+    instructions: >-
+      Passwords and other low-entropy secrets must be stored with a password hashing function (bcrypt,
+      scrypt, Argon2 or PBKDF2 with a high work factor), never with MD5, SHA-1, SHA-256 or a reversible
+      encryption. Flag new code that hashes or compares passwords any other way.
+    severity: major
+    category: security
+    plug_and_play: true
