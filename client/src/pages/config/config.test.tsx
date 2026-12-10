@@ -45,6 +45,7 @@ const effective = {
     agent: { maxSteps: 8, maxToolTokens: 30000, maxSearches: 5 },
     deep: { enabled: false, autoOn: ["auth", "database", "api"], specialists: ["naming", "tests"], passes: "separate", scope: "all" },
     agentFiles: { enabled: false, maxChars: 8000 },
+    history: { enabled: false, lookbackDays: 90, maxCommits: 30 },
     linkedRepositories: [],
   },
   // The server's quiet defaults (DEFAULT_CONFIG in server/src/review/config/schema.ts).

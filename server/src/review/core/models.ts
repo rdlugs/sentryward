@@ -365,6 +365,22 @@ export const riskyAreaSchema = z.object({
 });
 export type RiskyArea = z.infer<typeof riskyAreaSchema>;
 
+// A changed file whose git history makes it worth a closer look
+// (context/history.ts): busy in the lookback window, or the change edits
+// lines a recent fix or revert wrote. Not a risk kind: those switch on deep
+// review and hold back approvals, which churn alone should not.
+export const hotspotSchema = z.object({
+  path: z.string(),
+  commits: z.number().int().min(0),
+  authors: z.number().int().min(0),
+  fixes: z.number().int().min(0),
+  reverts: z.number().int().min(0),
+  editsFix: z.boolean().optional(),
+  // Counts and short shas only, never commit text.
+  reason: z.string(),
+});
+export type Hotspot = z.infer<typeof hotspotSchema>;
+
 export const walkthroughSchema = z.object({
   overview: z.string(),
   fileSummaries: z.array(z.object({ path: z.string(), summary: z.string() })),
@@ -394,6 +410,8 @@ export const walkthroughSchema = z.object({
   requirementChecks: z.object({ linked: z.array(z.string()), assessed: z.array(z.string()) }).optional(),
   // Optional: results stored before it existed have none.
   riskyAreas: z.array(riskyAreaSchema).optional(),
+  // Optional: present only when review.history found any.
+  hotspots: z.array(hotspotSchema).optional(),
 });
 export type Walkthrough = z.infer<typeof walkthroughSchema>;
 
@@ -486,6 +504,9 @@ export const reviewResultSchema = z.object({
   // Coding-agent instruction files the review passes were shown as guidance
   // (review.agentFiles), as repository paths. Absent when none were used.
   agentFiles: z.array(z.string()).optional(),
+  // Changed files whose git history the review read (review.history), as
+  // repository paths. Absent when none was.
+  historyFiles: z.array(z.string()).optional(),
   // Linked repositories (review.linkedRepositories) the review actually read,
   // with the commit each was read at and the files read. Absent when none was.
   linkedContext: z

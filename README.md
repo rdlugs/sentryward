@@ -1658,6 +1658,7 @@ context as a static one, and may call these tools:
 | `read_file` | Reads at most 400 lines a call, at the change's head revision |
 | `search_code` | Searches code; shared by the whole review, since GitHub rate-limits code search |
 | `list_dir` | Lists at most 50 entries, directories marked with `/` and symlinks with `@`, to find a changed file's tests or siblings |
+| `file_history`, `blame_lines` | The newest commits that changed a file (at most 20), and which commit last changed given old-file lines (at most 200 a call), both before the change; offered only when [git history](#git-history) is on |
 | `read_linked_file`, `search_linked_repo`, `list_linked_dir` | The same, in a [linked repository](#linked-repositories); offered only when the review has some |
 | `report_findings` | Reports the pass's findings |
 
@@ -1863,6 +1864,49 @@ review:
   then the files found, cached per commit) and up to `max_chars / 4` more
   prompt tokens per pass. The review page's sidebar lists the files it used.
 
+### Git history
+
+`review.history` shows each review pass how the code it changes got there, so
+a change that quietly undoes a recent bug fix can be caught. Off by default;
+turn it on with **Git history** under Scope and context on the Finding Types
+tab, or in `.sentryward.yaml`:
+
+```yaml
+review:
+  history:
+    enabled: true
+    lookback_days: 90   # 7-365, how far back churn and recent fixes count
+    max_commits: 30     # 5-100, commits read per changed file
+```
+
+- **What a pass sees:** a `HISTORY` block per changed file, next to its other
+  context: the commit that last changed the lines each hunk edits (removed
+  lines, and the lines on either side of an insertion), the file's commit and
+  author counts in the window, and its five newest commits. Commits whose
+  title looks like a fix or a revert are tagged. The model is told to report a
+  change that reopens such a fix, naming the commit, and that history alone is
+  never a finding.
+- **Hotspots:** a file changed at least 10 times or by at least 4 authors in
+  the window, or whose edited lines came from a recent fix or revert, is listed
+  under **History hotspots** in the walkthrough and weighed in its blast
+  radius. Hotspots are not risky areas: they never switch on an auto deep
+  review, never hold back an approval and never raise the blast radius floor.
+  `output.walkthrough_blast_radius: false` hides them with the risky areas.
+- **Base revision only:** history is read where the diff starts (a GitHub pull
+  request's merge base, a GitLab merge request's base), never at the head the
+  change controls. Commit titles and author names are still written by anyone
+  with push access, so they are wrapped as untrusted text and kept out of the
+  walkthrough, which sees counts and short shas only.
+- **Agentic passes** also get `file_history` and `blame_lines` (see
+  [Thinking and agentic context](#thinking-and-agentic-context)).
+- **Cost:** at most 10 changed files (tests, binaries and new files skipped,
+  the most changed first), two forge calls each (the commit list and blame;
+  GitHub blames through GraphQL), plus one merge-base lookup on GitHub, all
+  cached per commit. No code search, so it never spends the search budget.
+  HISTORY blocks need `review.file_context`, and fit into the context budget
+  after direct callers. Reads that fail show as a warning; the review runs
+  without them. The review page's sidebar says how many files' history it read.
+
 ### Linked repositories
 
 `review.linked_repositories` lets a review read up to three other repositories
@@ -1997,6 +2041,10 @@ review:
   agent_files:              # CLAUDE.md, AGENTS.md, Cursor and Copilot rules as guidance (see Coding-agent instruction files)
     enabled: false          # read from the base revision; never rules, never blocking
     max_chars: 8000         # what each pass is shown, nearest folder first (1000-32000)
+  history:                  # git history of the changed files as context (see Git history)
+    enabled: false          # blame of the edited lines, recent commits, hotspots in the walkthrough
+    lookback_days: 90       # how far back churn and recent fixes count (7-365)
+    max_commits: 30         # commits read per changed file (5-100)
   linked_repositories: []   # up to 3 repositories of the workspace read as evidence, e.g. [{ repo: acme/backend-api, ref: main }]
 output:
   walkthrough: true         # the PR summary

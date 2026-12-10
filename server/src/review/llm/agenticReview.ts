@@ -3,7 +3,7 @@ import type { Config } from "../config/schema.ts";
 import type { ChangeSet, RejectedFinding } from "../core/models.ts";
 import type { Chunk } from "../context/chunk.ts";
 import type { AgentFile } from "../context/agentFiles.ts";
-import type { ContextSource } from "../context/gather.ts";
+import { historySource, type ContextSource } from "../context/gather.ts";
 import type { LinkedRead, LinkedSource } from "../context/linked.ts";
 import { ToolsUnsupportedError, agenticSystemPrompt, type AgenticResponse, type GenerateAgentic } from "./agentic.ts";
 import { chunkCacheKey, lensModelPurpose, type Lens } from "./lenses.ts";
@@ -53,7 +53,13 @@ export async function reviewChunkAgentic(
   const failedAttempts: SpentTokens[] = [];
   const linked = context.linked ?? [];
   const schema = reviewOutputSchemaFor(config, options.lensField, linked.length > 0);
-  const system = agenticSystemPrompt(reviewSystemPrompt(config), schema, "code_review", linked.length > 0);
+  const system = agenticSystemPrompt(
+    reviewSystemPrompt(config),
+    schema,
+    "code_review",
+    linked.length > 0,
+    !!historySource(context.source),
+  );
   for (const { model, connection } of models) {
     // Each model starts its own budget; the searches stay shared.
     const { tools, reads } = agentTools({ ...context, maxToolTokens: config.review.agent.maxToolTokens });

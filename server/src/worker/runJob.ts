@@ -695,6 +695,8 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
   // the config file's cache key shape. Code search results are not fixed by a
   // sha and stay uncached.
   const fileCache = cacheFor(config.review.disableCache);
+  // A function below can't see the null check on repo, so the path is taken here.
+  const historyProject = repo.fullPath;
   const context: ContextSource = {
     readFile: (path) =>
       cached(fileCache, cacheKey("file", forge.host, repo.fullPath, path, ref.headSha), () =>
@@ -705,7 +707,40 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
       cached(fileCache, cacheKey("dir", forge.host, repo.fullPath, path, ref.headSha), () =>
         forge.listDirAtRef(repo.fullPath, path, ref.headSha),
       ),
+    ...(config.review.history.enabled ? historyMethods() : {}),
   };
+  // Git history (review.history) is read where the diff starts, the only
+  // revision whose line numbers match the hunks' old side. GitLab's base sha
+  // already is that commit; a GitHub pull request's is the target branch tip,
+  // so its merge base is looked up once, falling back to the tip. Both reads
+  // are fixed by that sha, so they share the file cache.
+  function historyMethods(): Pick<ContextSource, "fileHistory" | "blame"> {
+    const project = historyProject;
+    let historyRef: Promise<string> | undefined;
+    const at = () =>
+      (historyRef ??=
+        forge.provider === "gitlab"
+          ? Promise.resolve(ref.baseSha)
+          : forge
+              .mergeBase(project, ref.baseSha, ref.headSha, fileCache)
+              .then((sha) => sha ?? ref.baseSha, () => ref.baseSha));
+    return {
+      fileHistory: async (path, options) => {
+        const sha = await at();
+        return cached(
+          fileCache,
+          cacheKey("history", forge.host, project, path, sha, String(options.limit), options.since ?? ""),
+          () => forge.fileCommits(project, path, sha, options),
+        );
+      },
+      blame: async (path, start, end) => {
+        const sha = await at();
+        return cached(fileCache, cacheKey("blame", forge.host, project, path, sha, String(start), String(end)), () =>
+          forge.blameLines(project, path, sha, start, end),
+        );
+      },
+    };
+  }
   // Findings this team dismissed as false positives or deliberate: never repost
   // them on this change, and tell the model what the repo has recently rejected.
   // fix_later / not_specified are not suppression signals.
