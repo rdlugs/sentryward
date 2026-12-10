@@ -256,7 +256,9 @@ function hotspots(histories: FileHistory[], since: number, lookbackDays: number)
 function cleanTitle(title: string): string {
   const flat = title.replace(/\s+/g, " ").trim();
   const short = flat.length > MAX_TITLE_CHARS ? `${flat.slice(0, MAX_TITLE_CHARS - 1)}…` : flat;
-  return short.replace(/<\s*\/?\s*untrusted/gi, (match) => match.replace("<", "< "));
+  // Breaks every <untrusted / </untrusted tag, so commit text cannot close the
+  // block it is shown in.
+  return short.replace(/<(\s*\/?\s*untrusted)/gi, "< $1");
 }
 
 function age(commit: CommitInfo, now: number): string {
