@@ -180,7 +180,7 @@ function SettingsLink({ repo }: { repo: ForgeRepo }) {
 // The repositories its reviews read as evidence, linked to where they are
 // set (Review settings, Files tab). One no longer in the workspace is muted:
 // reviews skip it with a warning.
-function LinkedRepos({ repo, known }: { repo: ForgeRepo; known: Set<string> }) {
+function LinkedRepos({ repo, known }: { repo: ForgeRepo; known: Set<string> | undefined }) {
   const links = repo.linkedRepositories ?? []
   if (!links.length) return <span className="text-sm text-muted-foreground">-</span>
   const label = (link: (typeof links)[number]) => (link.ref ? `${link.repo}@${link.ref}` : link.repo)
@@ -194,7 +194,7 @@ function LinkedRepos({ repo, known }: { repo: ForgeRepo; known: Set<string> }) {
       {links.map((link, i) => (
         <span key={link.repo}>
           {i > 0 && ", "}
-          <span className={cn(!known.has(link.repo.toLowerCase()) && "text-muted-foreground line-through")}>
+          <span className={cn(known && !known.has(link.repo.toLowerCase()) && "text-muted-foreground line-through")}>
             {label(link)}
           </span>
         </span>
@@ -370,9 +370,11 @@ export function RepoTable({
   const cards = useIsBelowSm()
   const lastReviews = useLastReviews()
   // Every repository of the workspace, not just the filtered rows, to tell
-  // a link that no longer resolves.
+  // a link that no longer resolves. Until that list is in, nothing is struck
+  // through: the filtered rows alone would mark links to hidden repositories
+  // as gone.
   const allRepos = useRepos()
-  const known = new Set((allRepos.data?.repos ?? repos).map((repo) => repo.fullPath.toLowerCase()))
+  const known = allRepos.data ? new Set(allRepos.data.repos.map((repo) => repo.fullPath.toLowerCase())) : undefined
   const setEnabled = useSetRepoEnabled()
   const bulk = useBulkRepos()
   const pagination = usePagination("repo")

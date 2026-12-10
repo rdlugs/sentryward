@@ -175,7 +175,8 @@ export function affectedLines(finding: Finding): string[] {
 // The linked repository's code a cross-repo finding was checked against.
 // Repository and path are workspace data and the quote was verified against
 // what the review read, but all of it is still another repository's text, so
-// it is only ever code.
+// it is only ever code. checkCounterparts has already cut the quote to a few
+// lines.
 export function counterpartLines(finding: Finding): string[] {
   const counterpart = finding.counterpart;
   if (!counterpart) return [];

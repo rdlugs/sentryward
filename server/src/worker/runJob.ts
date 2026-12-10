@@ -32,7 +32,7 @@ import {
   type GenerateAgentic,
 } from "../review/llm/agentic.ts";
 import type { WalkthroughIssues } from "../review/llm/walkthrough.ts";
-import { runReview } from "../review/pipeline.ts";
+import { LINKS_UNREAD_WARNING, runReview } from "../review/pipeline.ts";
 import { verifies } from "../review/validate/verify.ts";
 import { publishes, publishReview, resolvesThreads, type Publication } from "../review/publish/publisher.ts";
 import { pendingStatus } from "../review/publish/status.ts";
@@ -790,19 +790,24 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
     // .sentryward.yaml can only narrow the dashboard's (admin-set) links.
     const allowed = allowedLinks(config.review.linkedRepositories, repo.linkedRepositories);
     warnings.push(...allowed.warnings);
-    if (allowed.links.length) {
+    // Links reach a pass only through gathered context or the agentic tools:
+    // with neither, they are not resolved at all (each costs forge calls).
+    const linksReadable = config.review.context === "agentic" || config.review.fileContext;
+    if (allowed.links.length && !linksReadable) {
+      warnings.push(LINKS_UNREAD_WARNING);
+    } else if (allowed.links.length) {
       // Linked code is quoted into comments on this repository, so its
       // visibility decides which links may be read. Unknown counts as public:
-      // private links are then skipped rather than risked.
-      const reviewedPrivate = await forge.getRepo(repo.externalId).then(
-        (found) => found.private,
-        () => false,
+      // non-public links are then skipped rather than risked.
+      const reviewedVisibility = await forge.getRepo(repo.externalId).then(
+        (found) => found.visibility,
+        () => "public" as const,
       );
       const resolved = await resolveLinkedRepos({
         workspaceId: repo.connection.workspaceId,
         repositoryId: repo.id,
         links: allowed.links,
-        reviewedPrivate,
+        reviewedVisibility,
         adapterFor: deps.adapterFor,
         cache: fileCache,
         signal: watch.signal,

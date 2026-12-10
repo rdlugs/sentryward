@@ -595,6 +595,32 @@ describe("GET /api/repos/:id/config", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("shows only the repository file's links that the dashboard also links, as reviews use them", async () => {
+    const repo = await prisma.repository.create({
+      data: {
+        connectionId,
+        provider: "gitlab",
+        host: "gitlab.com",
+        fullPath: "team/web",
+        externalId: "1",
+        defaultBranch: "trunk",
+        linkedRepositories: [{ repo: "team/api" }],
+      },
+    });
+    const yaml = "review:\n  linked_repositories:\n    - repo: team/api\n      ref: release\n    - repo: team/billing\n";
+    const { fetch } = fetchStub([{ url: /\/repository\/files\/\.sentryward\.yaml\/raw\?ref=trunk$/, body: yaml }]);
+    vi.stubGlobal("fetch", fetch);
+
+    const res = await request(app).get(`/api/repos/${repo.id}/config`).set("Cookie", cookie);
+
+    expect(res.status).toBe(200);
+    expect(res.body.config.review.linkedRepositories).toEqual([{ repo: "team/api", ref: "release" }]);
+    expect(res.body.sources["review.linkedRepositories"]).toBe("repoFile");
+    expect(res.body.warnings).toEqual([
+      "Linked repository team/billing is not linked in the dashboard; .sentryward.yaml can only narrow linked repositories",
+    ]);
+  });
+
   it("reads connections the repository file names per model, and warns about one the workspace lacks", async () => {
     const repo = await prisma.repository.create({
       data: { connectionId, provider: "gitlab", host: "gitlab.com", fullPath: "team/web", externalId: "1", defaultBranch: "trunk" },

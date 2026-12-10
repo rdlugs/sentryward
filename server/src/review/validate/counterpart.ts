@@ -21,13 +21,34 @@ export function checkCounterparts(
       continue;
     }
     const repo = linkedName(counterpart.repo, linked);
-    if (evidence.contains(repo, counterpart.path, counterpart.quote)) {
-      findings.push(repo === counterpart.repo ? finding : { ...finding, counterpart: { ...counterpart, repo } });
+    // A reply parsed straight against the schema skips the lenient repair,
+    // so the path is normalized here as well as there.
+    const path = normalizeCounterpartPath(counterpart.path);
+    if (evidence.contains(repo, path, counterpart.quote)) {
+      findings.push({ ...finding, counterpart: { repo, path, quote: capQuote(counterpart.quote) } });
     } else {
       dropped += 1;
     }
   }
   return { findings, dropped };
+}
+
+// Evidence is keyed by the path as read: relative to the repository root.
+export function normalizeCounterpartPath(path: string): string {
+  return path.trim().replace(/^(\.\/|\/)+/, "");
+}
+
+// The quote is published into comments on this repository, so it is cut to a
+// few lines however much of the file the review read. Cut after the check: a
+// long quote that was really read still proves its finding.
+export const MAX_COUNTERPART_LINES = 12;
+export const MAX_COUNTERPART_CHARS = 1200;
+
+export function capQuote(quote: string): string {
+  const lines = quote.replace(/\s+$/, "").split("\n");
+  let kept = lines.slice(0, MAX_COUNTERPART_LINES).join("\n");
+  if (kept.length > MAX_COUNTERPART_CHARS) kept = kept.slice(0, MAX_COUNTERPART_CHARS);
+  return kept.length < quote.trimEnd().length ? `${kept}\n…` : quote;
 }
 
 // The prompt lists links as "name@ref", and a model told to name the

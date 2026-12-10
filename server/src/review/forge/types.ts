@@ -8,8 +8,14 @@ export interface ForgeRepo {
   fullPath: string;
   defaultBranch: string;
   private: boolean;
+  // GitLab's middle tier: readable by every signed-in user of the instance.
+  // `private` is true for it too; visibility tells the two apart where that
+  // matters (which linked repositories a review may quote).
+  visibility: RepoVisibility;
   webUrl: string;
 }
+
+export type RepoVisibility = "public" | "internal" | "private";
 
 export interface ChangeHead {
   headSha: string;

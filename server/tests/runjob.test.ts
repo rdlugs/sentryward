@@ -241,7 +241,8 @@ function deps(
     },
     getRepo: async (externalId: string) => {
       reads.push(`repo:${externalId}`);
-      return { externalId, fullPath: externalId, defaultBranch: "main", private: options.privateRepos?.includes(externalId) ?? false, webUrl: "" };
+      const isPrivate = options.privateRepos?.includes(externalId) ?? false;
+      return { externalId, fullPath: externalId, defaultBranch: "main", private: isPrivate, visibility: isPrivate ? ("private" as const) : ("public" as const), webUrl: "" };
     },
     // Every ref pins to "linkedsha": only linked repositories resolve one.
     resolveRef: async (project: string, ref: string) => {
@@ -3235,5 +3236,26 @@ describe("runJob with linked repositories", () => {
         "Linked repository acme/secrets is private and the reviewed repository is public, so it was not read",
       ]),
     );
+  });
+  it("resolves no link when neither gathered context nor tools could read it", async () => {
+    const repo = await prisma.repository.findUniqueOrThrow({ where: { id: repositoryId } });
+    await prisma.repository.create({
+      data: { connectionId: repo.connectionId, provider: "github", host: "github.com", fullPath: "acme/backend-api", externalId: "2", defaultBranch: "main" },
+    });
+    await prisma.repository.update({ where: { id: repositoryId }, data: { linkedRepositories: [{ repo: "acme/backend-api" }] } });
+    const job = await claimedJob();
+    const { runDeps, reads, model } = deps(
+      { "base:.sentryward.yaml": "review:\n  file_context: false\n" },
+      { code_review: { findings: [] }, walkthrough: WALKTHROUGH },
+      undefined,
+      { files: [{ path: "src/app.ts", changeType: "modified", patch: frontendPatch }] },
+    );
+
+    await runJob(job, runDeps);
+
+    const result = (await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } })).result as ReviewResult;
+    expect(reads.filter((read) => read.startsWith("repo:") || read.startsWith("resolve:"))).toEqual([]);
+    expect(result.warnings).toContain("Linked repositories were not read: they need review.file_context on, or agentic context");
+    expect(model.requests.find((r) => r.schemaName === "code_review")!.prompt).not.toContain("acme/backend-api");
   });
 });

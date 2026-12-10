@@ -88,6 +88,24 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Fixed
 
+- Linked repositories hardening:
+  - A cross-repo finding's quote must now be at least 12 characters, name
+    something, and appear within one continuous block of lines its own pass
+    read. Static context is checked per pass, not pooled across passes.
+  - Quotes are cut to 12 lines (1200 characters) before they are published.
+  - Counterpart paths given as `./src/x.ts` or `/src/x.ts` are normalized.
+  - Visibility is now ranked public < internal < private: a GitLab internal
+    project no longer reads private linked repositories, and a link whose
+    visibility cannot be checked is skipped. Forge repositories gain a
+    `visibility` field.
+  - Links are not resolved, or listed in prompts, when neither
+    `review.file_context` nor agentic context could read them.
+  - Linked code searches share the forge-call limit with caller tracing and
+    run after it.
+  - `GET /api/repos/:id/config` returns only the links reviews use (the
+    repository file can only narrow the dashboard's links) and warns about
+    the ones the file adds. The Files tab says so, and the Repositories page
+    no longer strikes through links before the repository list loads.
 - Reset to defaults on the Configuration page now asks for confirmation before saving (#341).
 - Audit log list and export `to=YYYY-MM-DD` filters now include the entire specified day instead of cutting off at midnight UTC (#331).
 - `GET /api/connections/:id`, `GET /api/connections/:id/status` and

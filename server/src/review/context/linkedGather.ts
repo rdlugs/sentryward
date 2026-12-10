@@ -1,4 +1,3 @@
-import { limiter } from "../core/mapLimit.ts";
 import type { Chunk, ChunkPart } from "./chunk.ts";
 import { CONTEXT_PRIORITY, MAX_CONTEXT_FILE_CHARS, fileLines, mergeRanges, rangesBlock, type ContextBlock } from "./fileContext.ts";
 import { linkedLabel, type LinkedSource } from "./linked.ts";
@@ -69,13 +68,15 @@ export async function gatherLinked(input: {
   chunks: Chunk[];
   linked: LinkedSource[];
   declared: ReadonlySet<string>;
-  concurrency: number;
+  // The forge-call limit gathering shares, so linked reads and searches
+  // queue behind the caller tracing's rather than beside it.
+  call: <T>(fn: () => Promise<T>) => Promise<T>;
 }): Promise<LinkedBlocks> {
   const { chunks, linked } = input;
   const blocks = new Map<number, ContextBlock[]>();
   const warnings: string[] = [];
   if (!linked.length || !chunks.length) return { blocks, warnings };
-  const call = limiter(input.concurrency);
+  const { call } = input;
   const failed = new Set<string>();
 
   // Terms per chunk; the searches are shared, so a term two chunks add is

@@ -1286,6 +1286,7 @@ describe("Configuration page", { timeout: 20_000 }, () => {
     renderWithProviders(<App />, { route: "/configuration?repo=r1&tab=files" })
 
     expect(await screen.findByText(/so reviews use the file's links: team\/api/)).toBeInTheDocument()
+    expect(screen.getByText(/The file can only narrow the links below/)).toBeInTheDocument()
     await userEvent.type(screen.getByRole("textbox", { name: "Ref of linked repository 1" }), "main")
     await userEvent.click(screen.getByRole("button", { name: "Save links" }))
     expect(await screen.findByText("team/gone is not a repository of this workspace")).toBeInTheDocument()

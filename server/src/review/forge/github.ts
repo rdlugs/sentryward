@@ -65,6 +65,8 @@ interface GhRepo {
   full_name: string;
   default_branch: string;
   private: boolean;
+  // Enterprise repositories can be "internal"; older servers omit the field.
+  visibility?: "public" | "internal" | "private";
   html_url: string;
 }
 
@@ -194,6 +196,7 @@ function toRepo(repo: GhRepo): ForgeRepo {
     fullPath: repo.full_name,
     defaultBranch: repo.default_branch,
     private: repo.private,
+    visibility: repo.visibility ?? (repo.private ? "private" : "public"),
     webUrl: repo.html_url,
   };
 }

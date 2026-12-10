@@ -24,7 +24,8 @@ import { gatherContext, type ContextSource, type ReachedCaller } from "./context
 import { diffAreas, floorBlastRadius, MAX_RISKY_AREAS, riskyAreas, withReach } from "./context/risk.ts";
 import { classifyFiles } from "./context/ignore.ts";
 import { agentFilesChars, type AgentFile } from "./context/agentFiles.ts";
-import { LinkedEvidence, type LinkedSource } from "./context/linked.ts";
+import { LinkedEvidence, type LinkedRead, type LinkedSource } from "./context/linked.ts";
+import type { ModelFinding } from "./llm/schemas.ts";
 import { MAX_MANIFEST_CHARS, MAX_REJECTED_CHARS, reviewLensPrompt, reviewSystemPrompt, type ManifestEntry } from "./llm/prompt.ts";
 import { reservedBudget, searchBudget } from "./agent/tools.ts";
 import { ToolsUnsupportedError, toolsUnsupportedWarning, type GenerateAgentic } from "./llm/agentic.ts";
@@ -52,6 +53,8 @@ import { requirementGapFindings } from "./core/requirementGaps.ts";
 import { lineCounts, storedFiles } from "./diff/stored.ts";
 
 export { MAX_STORED_PATCH_CHARS, MAX_STORED_PATCHES_CHARS } from "./diff/stored.ts";
+
+export const LINKS_UNREAD_WARNING = "Linked repositories were not read: they need review.file_context on, or agentic context";
 
 export interface ReviewDeps {
   generate: Generate;
@@ -196,10 +199,16 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   const { increment } = input;
   const scoped = increment ? reviewable.filter((file) => increment.paths.has(file.path)) : reviewable;
   const agentic = config.review.context === "agentic" && !!deps.generateAgentic && !!deps.context;
-  const linked = deps.linked ?? [];
-  // What the passes saw of the linked repositories: the proof a cross-repo
-  // finding's quote is checked against, and what the summary says was used.
+  // Linked repositories reach a pass through gathered context or the agentic
+  // tools. With neither, the passes are not told of them at all: listed in
+  // the prompt, they would invite cross-repo findings no pass could prove.
+  const linksReadable = agentic || (config.review.fileContext && !!deps.context);
+  const linked = linksReadable ? (deps.linked ?? []) : [];
+  // What the passes saw of the linked repositories, for the summary's list of
+  // what was used. Each finding is checked against its own pass's reads.
   const linkedEvidence = new LinkedEvidence();
+  // Gathered linked context, by chunk index.
+  let staticLinkedReads = new Map<number, LinkedRead[]>();
   if (config.review.context === "agentic" && !agentic) {
     warnings.push("Agentic context needs a code source and a tool-capable model call; passes used static context");
   }
@@ -295,11 +304,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
     return walkthroughTask;
   };
 
-  // Linked repositories reach a pass through gathered context or the agentic
-  // tools; with neither, the links cost nothing and say so.
-  if (linked.length && !agentic && !(config.review.fileContext && deps.context)) {
-    warnings.push("Linked repositories were not read: they need review.file_context on, or agentic context");
-  }
+  if (deps.linked?.length && !linksReadable) warnings.push(LINKS_UNREAD_WARNING);
 
   // Gathered after planning, into whatever budget each pass has left, so it
   // can never cost the diff a hunk.
@@ -318,7 +323,8 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
         ...(linked.length ? { linked } : {}),
       });
       chunks = chunks.map((chunk, index) => ({ ...chunk, context: gathered.contexts[index] ?? "" }));
-      for (const read of gathered.linkedReads) linkedEvidence.add(read);
+      staticLinkedReads = gathered.linkedReads;
+      for (const read of [...staticLinkedReads.values()].flat()) linkedEvidence.add(read);
       reach = gathered.reach;
       warnings.push(...gathered.warnings);
     } catch (err) {
@@ -350,8 +356,8 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   // a general pass needs one.
   const specialistSearches = reservedBudget(searches, Math.ceil(config.review.agent.maxSearches / 2));
   type PassOutcome =
-    | { chunk: Chunk; lens: Lens; review: ChunkReview; error?: undefined; spent?: undefined }
-    | { chunk: Chunk; lens: Lens; review?: undefined; error: string; spent: LlmUsage[] };
+    | { chunk: Chunk; lens: Lens; review: ChunkReview; error?: undefined; spent?: undefined; linkedReads?: LinkedRead[] }
+    | { chunk: Chunk; lens: Lens; review?: undefined; error: string; spent: LlmUsage[]; linkedReads?: undefined };
   const reviewPass = async (chunk: Chunk, lens: Lens, cachePrefix: boolean): Promise<PassOutcome> => {
     const review = () =>
       reviewChunk(
@@ -384,7 +390,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
         { lensField },
       );
       for (const read of linkedReads) linkedEvidence.add(read);
-      return { chunk: toolContext ? { ...chunk, toolContext } : chunk, lens, review: result };
+      return { chunk: toolContext ? { ...chunk, toolContext } : chunk, lens, review: result, linkedReads };
     } catch (err) {
       if (!(err instanceof ToolsUnsupportedError)) throw err;
       // Without tools the pass is still worth a static review.
@@ -495,6 +501,19 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   const failedGeneral = new Set(
     outcomes.filter((outcome) => !outcome.review && outcome.lens.kind === "general").map((outcome) => outcome.chunk.index),
   );
+  // A cross-repo finding is proven only by what its own pass was shown: the
+  // chunk's gathered linked context and that pass's tool reads. Checked on
+  // the raw reports, before any merge, so an unproven one cannot take a twin
+  // that did not need it down with it.
+  let counterpartUnproven = 0;
+  const provenCounterparts = (outcome: PassOutcome, findings: ModelFinding[]): ModelFinding[] => {
+    if (!linked.length) return findings;
+    const evidence = new LinkedEvidence();
+    for (const read of [...(staticLinkedReads.get(outcome.chunk.index) ?? []), ...(outcome.linkedReads ?? [])]) evidence.add(read);
+    const checked = checkCounterparts(findings, evidence, linked);
+    counterpartUnproven += checked.dropped;
+    return checked.findings;
+  };
   let orphaned = 0;
   let orphanedCustom = 0;
   for (const outcome of outcomes) {
@@ -513,7 +532,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
       // An extra pass was not given the team rules, so a rule it names is not
       // one it was checking; the general pass reports rule violations.
       raw.push(
-        ...outcome.review.findings.map((finding) =>
+        ...provenCounterparts(outcome, outcome.review.findings).map((finding) =>
           // A grouped specialist pass names the member that found each one.
           extraPass
             ? { ...withoutLens(finding), ruleId: null, model, reviewer: reviewerOf(finding, outcome.lens) }
@@ -571,14 +590,10 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
       `${orphanedCustom} custom reviewer finding${orphanedCustom === 1 ? " was" : "s were"} dropped with files whose review pass failed`,
     );
   }
-  // Before anything else, on the raw reports: a cross-repo finding whose
-  // quote the review never read is dropped before it can be merged into a
-  // twin that did not need it.
-  const counterparts = checkCounterparts(raw, linkedEvidence, linked);
   // Uncapped: claim checks may drop findings, and the cap then takes the next
   // ones in line rather than leaving their slots empty.
   const validation = validateFindings(
-    counterparts.findings,
+    raw,
     changeSet,
     scoped.filter((file) => succeeded.some((part) => part.file === file)),
     config,
@@ -593,7 +608,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   // words; exact repeats were already merged by fingerprint. Rewordings whose
   // titles still match are merged here, without a model call.
   const lensed = mergeAcrossLenses(validation.findings, config, validation.passes);
-  if (counterparts.dropped > 0) validation.dropped.counterpart_unproven = counterparts.dropped;
+  if (counterpartUnproven > 0) validation.dropped.counterpart_unproven = counterpartUnproven;
   if (lensed.merged > 0) validation.dropped.duplicate = (validation.dropped.duplicate ?? 0) + lensed.merged;
   let claims: { findings: Finding[]; dropped: Partial<Record<DropReason, number>> } = { findings: lensed.findings, dropped: {} };
   const checking = config.review.checkClaims && deps.context !== undefined;

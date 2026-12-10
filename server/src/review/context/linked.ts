@@ -56,14 +56,30 @@ export class LinkedEvidence {
 
   // Whether `quote` appears in what was read of that file. Whitespace is
   // collapsed on both sides: a model quoting code re-indents it freely, and
-  // a quote spanning lines need not keep their breaks.
+  // a quote spanning lines need not keep their breaks. A quote must be long
+  // enough to name something ("}" or "return" is in every file), and must sit
+  // within one run of adjacent lines: two separate reads joined together
+  // would let it stitch code the pass never saw side by side.
   contains(repo: string, path: string, quote: string): boolean {
     const shown = this.byRepo.get(repo)?.get(path);
     const needle = normalize(quote);
-    if (!shown || !needle) return false;
-    const text = [...shown.entries()].sort(([a], [b]) => a - b).map(([, line]) => line).join("\n");
-    return normalize(text).includes(needle);
+    if (!shown || needle.length < MIN_QUOTE_CHARS || !/[A-Za-z_]\w{2,}/.test(needle)) return false;
+    return runs(shown).some((run) => normalize(run.join("\n")).includes(needle));
   }
+}
+
+export const MIN_QUOTE_CHARS = 12;
+
+// The shown lines in order, split wherever a line number is skipped.
+function runs(shown: Map<number, string>): string[][] {
+  const result: string[][] = [];
+  let previous = Number.NaN;
+  for (const [n, line] of [...shown.entries()].sort(([a], [b]) => a - b)) {
+    if (n !== previous + 1) result.push([]);
+    result[result.length - 1]!.push(line);
+    previous = n;
+  }
+  return result;
 }
 
 function normalize(text: string): string {

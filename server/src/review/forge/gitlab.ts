@@ -180,6 +180,7 @@ function toRepo(project: GlProject): ForgeRepo {
     fullPath: project.path_with_namespace,
     defaultBranch: project.default_branch ?? "main",
     private: project.visibility !== "public",
+    visibility: project.visibility,
     webUrl: project.web_url,
   };
 }

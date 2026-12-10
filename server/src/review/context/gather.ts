@@ -82,8 +82,9 @@ export interface GatheredContext {
   contexts: string[];
   // Every caller found, whether or not its block fit a pass.
   reach: ReachedCaller[];
-  // What the passes were shown of linked repositories.
-  linkedReads: LinkedRead[];
+  // What each pass was shown of linked repositories, by chunk index: a
+  // pass's cross-repo finding is checked against its own chunk's reads only.
+  linkedReads: Map<number, LinkedRead[]>;
   warnings: string[];
 }
 
@@ -306,13 +307,20 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
     return traces;
   }
   const tracing = traceCallers();
-  // Alongside the callers: linked searches have their own cap and source.
-  const linkedGathering = gatherLinked({
-    chunks: chunks.filter((chunk) => budgets.get(chunk)! >= MIN_CONTEXT_TOKENS),
-    linked: input.linked ?? [],
-    declared: new Set(declaredBy.keys()),
-    concurrency: input.concurrency,
-  });
+  // After the callers, and through the same limit: code search is the
+  // costliest lookup and GitHub rate-limits it per token, so the callers of
+  // the change itself get the first searches, and linked ones never add a
+  // second stream of concurrent calls. Linked searches keep their own cap.
+  const linkedGathering = tracing
+    .catch(() => undefined)
+    .then(() =>
+      gatherLinked({
+        chunks: chunks.filter((chunk) => budgets.get(chunk)! >= MIN_CONTEXT_TOKENS),
+        linked: input.linked ?? [],
+        declared: new Set(declaredBy.keys()),
+        call: forgeCall,
+      }),
+    );
 
   function callerBlocks(part: ChunkPart, callers: TracedCaller[]): ContextBlock[] {
     const changes = symbols.get(part)!.contracts;
@@ -343,7 +351,7 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
   }
 
   const linkedBlocks = await linkedGathering;
-  const linkedReads: LinkedRead[] = [];
+  const linkedReads = new Map<number, LinkedRead[]>();
   const contexts = await mapLimit(chunks, input.concurrency, async (chunk) => {
     const budget = budgets.get(chunk)!;
     if (budget < MIN_CONTEXT_TOKENS) return "";
@@ -351,7 +359,8 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
     const blocks = (await Promise.all(chunk.parts.map((part) => partBlocks(part, inChunk)))).flat();
     const kept = fittedBlocks([...blocks, ...(linkedBlocks.blocks.get(chunk.index) ?? [])], budget);
     // Evidence is only what a pass was really shown.
-    for (const block of kept) if (block.linked) linkedReads.push(block.linked);
+    const shown = kept.flatMap((block) => (block.linked ? [block.linked] : []));
+    if (shown.length) linkedReads.set(chunk.index, shown);
     return kept.map((block) => block.text).join("\n\n");
   });
 

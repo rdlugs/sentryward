@@ -61,8 +61,9 @@ export function LinkedRepositoriesSection(props: {
         {fromFile && (
           <p className="text-sm text-muted-foreground">
             <code>.sentryward.yaml</code> sets this list, so reviews use the file&apos;s links
-            {props.effective?.length ? `: ${props.effective.map((link) => link.repo).join(", ")}` : " (none)"}. The list
-            below applies again once the file drops the key.
+            {props.effective?.length ? `: ${props.effective.map((link) => link.repo).join(", ")}` : " (none)"}. The file
+            can only narrow the links below, so one it adds is ignored (see the warnings above). The list below applies
+            again once the file drops the key.
           </p>
         )}
         <LinkedRepositoriesField

@@ -11,9 +11,10 @@ import {
   type Config,
   type ConfigOverride,
 } from "../src/review/config/schema.ts";
-import type { ContextSource } from "../src/review/context/gather.ts";
 import { LinkedEvidence, type LinkedSource } from "../src/review/context/linked.ts";
 import { linkedTerms } from "../src/review/context/linkedGather.ts";
+import { planChunks } from "../src/review/context/chunk.ts";
+import { gatherContext, type ContextSource } from "../src/review/context/gather.ts";
 import { GitHubAdapter } from "../src/review/forge/github.ts";
 import { GitLabAdapter } from "../src/review/forge/gitlab.ts";
 import type { AgenticRequest, AgenticResponse, GenerateAgentic } from "../src/review/llm/agentic.ts";
@@ -21,11 +22,12 @@ import { parseLenient } from "../src/review/llm/format.ts";
 import { runReview } from "../src/review/pipeline.ts";
 import { inlineBody } from "../src/review/publish/inline.ts";
 import { toMarkdown } from "../src/review/render/markdown.ts";
-import { checkCounterparts } from "../src/review/validate/counterpart.ts";
+import { MAX_COUNTERPART_LINES, checkCounterparts } from "../src/review/validate/counterpart.ts";
 import { encrypt } from "../src/lib/crypto.ts";
 import { prisma } from "../src/lib/prisma.ts";
 import { allowedLinks, resolveLinkedRepos } from "../src/services/linkedRepos.ts";
 import type { ForgeConnection } from "../src/generated/prisma/client.ts";
+import type { RepoVisibility } from "../src/review/forge/types.ts";
 import { makeChangeSet } from "./helpers/changeSet.ts";
 import { fetchStub } from "./helpers/fetchStub.ts";
 import { fakeModel, modelFinding } from "./helpers/model.ts";
@@ -202,6 +204,41 @@ describe("counterpart check", () => {
     expect(checkCounterparts(raw, evidence())).toEqual({ findings: [], dropped: 3 });
   });
 
+  it("drops a quote too short to name anything, or stitched across lines read apart", () => {
+    const apart = new LinkedEvidence();
+    // Lines 1 and 3, never 2: the two reads are not one run of code.
+    apart.add({ repo: "acme/backend-api", path: "src/api/response.ts", lines: BACKEND_RESPONSE.split("\n"), numbers: [1, 3] });
+    const raw = [
+      modelFinding({ counterpart: counterpart("}") }),
+      modelFinding({ counterpart: counterpart("return") }),
+      modelFinding({ counterpart: counterpart("export function sendError(res, status) { }") }),
+    ];
+    expect(checkCounterparts(raw.slice(0, 2), evidence()).dropped).toBe(2);
+    expect(checkCounterparts(raw.slice(2), apart).dropped).toBe(1);
+    const within = [modelFinding({ counterpart: counterpart("export function sendError(res, status) {") })];
+    expect(checkCounterparts(within, apart).dropped).toBe(0);
+  });
+
+  it("cuts a long quote the review really read to a few lines", () => {
+    const lines = Array.from({ length: 400 }, (_, i) => `export const value${i} = ${i};`);
+    const seen = new LinkedEvidence();
+    seen.add({ repo: "acme/backend-api", path: "src/big.ts", lines, numbers: lines.map((_, i) => i + 1) });
+    const raw = [modelFinding({ counterpart: counterpart(lines.join("\n"), "src/big.ts") })];
+    const result = checkCounterparts(raw, seen);
+    expect(result.dropped).toBe(0);
+    const quote = result.findings[0]!.counterpart!.quote;
+    expect(quote.split("\n")).toHaveLength(MAX_COUNTERPART_LINES + 1);
+    expect(quote.endsWith("\n…")).toBe(true);
+  });
+
+  it("normalizes a path given with ./ or a leading slash", () => {
+    for (const path of ["./src/api/response.ts", "/src/api/response.ts", " src/api/response.ts "]) {
+      const result = checkCounterparts([modelFinding({ counterpart: counterpart(QUOTE, path) })], evidence());
+      expect(result.dropped).toBe(0);
+      expect(result.findings[0]!.counterpart!.path).toBe("src/api/response.ts");
+    }
+  });
+
   it("maps a repository named by its label or in another case to the link's name", () => {
     const { link } = backend();
     for (const repo of ["acme/backend-api@main", "ACME/Backend-API"]) {
@@ -220,6 +257,22 @@ describe("linkedTerms", () => {
       hunks: file.hunks,
     }));
     expect(linkedTerms([part as never], new Set())).toEqual(["INTEGRATION_NOT_APPROVED"]);
+  });
+});
+
+describe("gathered linked context", () => {
+  it("records what each chunk was shown, so one pass's reads prove nothing for another", async () => {
+    const { link } = backend();
+    const files = makeChangeSet([
+      { path: "src/app.ts", changeType: "modified", patch: FRONTEND_PATCH },
+      { path: "src/other.ts", changeType: "modified", patch: "@@ -1,1 +1,2 @@\n const y = 2;\n+const z = y + 1;" },
+    ]);
+    const chunks = planChunks(files.files, 60, 2).chunks;
+    expect(chunks).toHaveLength(2);
+    const gathered = await gatherContext({ chunks, changeSet: files, source: ownRepo, budgetFor: () => 10_000, concurrency: 2, linked: [link] });
+    const withFrontend = chunks.find((chunk) => chunk.parts.some((part) => part.file.path === "src/app.ts"))!;
+    expect([...gathered.linkedReads.keys()]).toEqual([withFrontend.index]);
+    expect(gathered.linkedReads.get(withFrontend.index)![0]!.path).toBe("src/api/response.ts");
   });
 });
 
@@ -353,16 +406,17 @@ describe("resolveLinkedRepos", () => {
     await prisma.user.deleteMany();
   });
 
-  // privacy: by external id (the path here); an Error makes getRepo throw.
-  function adapter(shas: Record<string, string | null | Error>, privacy: Record<string, boolean | Error> = {}) {
+  // visibility: by external id (the path here), public when unset; an Error
+  // makes getRepo throw.
+  function adapter(shas: Record<string, string | null | Error>, visibility: Record<string, RepoVisibility | Error> = {}) {
     const reads: string[] = [];
     const fake = {
       provider: "gitlab" as const,
       host: "gitlab.com",
       getRepo: async (externalId: string) => {
-        const answer = privacy[externalId] ?? false;
+        const answer = visibility[externalId] ?? "public";
         if (answer instanceof Error) throw answer;
-        return { externalId, fullPath: externalId, defaultBranch: "main", private: answer, webUrl: "" };
+        return { externalId, fullPath: externalId, defaultBranch: "main", private: answer !== "public", visibility: answer, webUrl: "" };
       },
       resolveRef: async (project: string, ref: string) => {
         const sha = shas[`${project}@${ref}`] ?? null;
@@ -384,7 +438,7 @@ describe("resolveLinkedRepos", () => {
     const { links, warnings } = await resolveLinkedRepos({
       workspaceId,
       repositoryId,
-      reviewedPrivate: true,
+      reviewedVisibility: "private",
       links: [{ repo: "ACME/Backend-API" }, { repo: "acme/private" }, { repo: "acme/web" }, { repo: "acme/gone" }],
       adapterFor,
     });
@@ -399,40 +453,59 @@ describe("resolveLinkedRepos", () => {
 
   it("skips a link whose ref is missing or whose forge refuses, with a warning", async () => {
     const { adapterFor } = adapter({ "acme/backend-api@main": new Error("401 Unauthorized") });
-    const failed = await resolveLinkedRepos({ workspaceId, repositoryId, reviewedPrivate: true, links: [{ repo: "acme/backend-api" }], adapterFor });
+    const failed = await resolveLinkedRepos({ workspaceId, repositoryId, reviewedVisibility: "private", links: [{ repo: "acme/backend-api" }], adapterFor });
     expect(failed.links).toEqual([]);
     expect(failed.warnings).toEqual(["Linked repository acme/backend-api could not be read: 401 Unauthorized"]);
 
     const missing = await resolveLinkedRepos({
       workspaceId,
       repositoryId,
-      reviewedPrivate: true,
+      reviewedVisibility: "private",
       links: [{ repo: "acme/backend-api", ref: "nope" }],
       adapterFor: adapter({}).adapterFor,
     });
     expect(missing.warnings).toEqual(["Linked repository acme/backend-api has no ref nope and was not read"]);
   });
 
-  it("reads no private link from a public repository, and fails closed when visibility is unknown", async () => {
-    await prisma.repository.create({
-      data: { connectionId: connection.id, provider: "gitlab", host: "gitlab.com", fullPath: "acme/billing", externalId: "acme/billing", defaultBranch: "main" },
-    });
-    const shas = { "acme/backend-api@main": "sha1", "acme/billing@main": "sha2" };
-    const privacy = { "acme/backend-api": true, "acme/billing": new Error("500 Internal Server Error") };
-    const links = [{ repo: "acme/backend-api" }, { repo: "acme/billing" }];
+  it("reads a link only when it is no more private than the reviewed repository", async () => {
+    for (const fullPath of ["acme/billing", "acme/docs"]) {
+      await prisma.repository.create({
+        data: { connectionId: connection.id, provider: "gitlab", host: "gitlab.com", fullPath, externalId: fullPath, defaultBranch: "main" },
+      });
+    }
+    const shas = { "acme/backend-api@main": "sha1", "acme/billing@main": "sha2", "acme/docs@main": "sha3" };
+    const visibility: Record<string, RepoVisibility> = { "acme/backend-api": "private", "acme/billing": "internal", "acme/docs": "public" };
+    const links = [{ repo: "acme/backend-api" }, { repo: "acme/billing" }, { repo: "acme/docs" }];
+    const resolve = (reviewedVisibility: RepoVisibility) =>
+      resolveLinkedRepos({ workspaceId, repositoryId, reviewedVisibility, links, adapterFor: adapter(shas, visibility).adapterFor });
 
-    const fromPublic = await resolveLinkedRepos({ workspaceId, repositoryId, reviewedPrivate: false, links, adapterFor: adapter(shas, privacy).adapterFor });
-    expect(fromPublic.links).toEqual([]);
+    const fromPublic = await resolve("public");
+    expect(fromPublic.links.map((link) => link.name)).toEqual(["acme/docs"]);
     expect(fromPublic.warnings).toEqual([
       "Linked repository acme/backend-api is private and the reviewed repository is public, so it was not read",
-      "Linked repository acme/billing could not be checked for visibility and was not read: 500 Internal Server Error",
+      "Linked repository acme/billing is internal and the reviewed repository is public, so it was not read",
     ]);
+    // An internal GitLab project is readable by every user of the instance.
+    const fromInternal = await resolve("internal");
+    expect(fromInternal.links.map((link) => link.name)).toEqual(["acme/billing", "acme/docs"]);
+    expect(fromInternal.warnings).toEqual([
+      "Linked repository acme/backend-api is private and the reviewed repository is internal, so it was not read",
+    ]);
+    expect((await resolve("private")).links.map((link) => link.name)).toEqual(["acme/backend-api", "acme/billing", "acme/docs"]);
+  });
 
-    const fromPrivate = await resolveLinkedRepos({ workspaceId, repositoryId, reviewedPrivate: true, links, adapterFor: adapter(shas, privacy).adapterFor });
-    expect(fromPrivate.links.map((link) => link.name)).toEqual(["acme/backend-api", "acme/billing"]);
-
-    const publicToPublic = await resolveLinkedRepos({ workspaceId, repositoryId, reviewedPrivate: false, links, adapterFor: adapter(shas).adapterFor });
-    expect(publicToPublic.links.map((link) => link.name)).toEqual(["acme/backend-api", "acme/billing"]);
+  it("fails closed when a link's visibility is unknown, even from a private repository", async () => {
+    const result = await resolveLinkedRepos({
+      workspaceId,
+      repositoryId,
+      reviewedVisibility: "private",
+      links: [{ repo: "acme/backend-api" }],
+      adapterFor: adapter({ "acme/backend-api@main": "sha1" }, { "acme/backend-api": new Error("500 Internal Server Error") }).adapterFor,
+    });
+    expect(result.links).toEqual([]);
+    expect(result.warnings).toEqual([
+      "Linked repository acme/backend-api could not be checked for visibility and was not read: 500 Internal Server Error",
+    ]);
   });
 });
 

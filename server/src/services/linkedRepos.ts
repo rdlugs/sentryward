@@ -3,7 +3,7 @@ import { prisma } from "../lib/prisma.ts";
 import { linkedRepositoriesSchema, type LinkedRepositories } from "../review/config/schema.ts";
 import type { LinkedSource } from "../review/context/linked.ts";
 import { cacheKey, cached, type ForgeCache } from "../review/forge/cache.ts";
-import type { ForgeAdapter } from "../review/forge/types.ts";
+import type { ForgeAdapter, RepoVisibility } from "../review/forge/types.ts";
 
 type LinkAdapter = Pick<ForgeAdapter, "provider" | "host" | "getRepo" | "resolveRef" | "getFileAtRef" | "listDirAtRef" | "searchCode">;
 
@@ -12,12 +12,13 @@ export interface ResolveLinkedReposInput {
   // The repository under review: a link to itself is dropped.
   repositoryId: string;
   links: { repo: string; ref?: string | undefined }[];
-  // Whether the repository under review is private (or internal). Findings
-  // quote linked code into comments on it, and a change's author can steer a
-  // pass into quoting any file it can read, so a public repository never
-  // reads a private link. Pass false when it is unknown: the check fails
-  // closed.
-  reviewedPrivate: boolean;
+  // Who can read the repository under review. Findings quote linked code
+  // into comments on it, and a change's author can steer a pass into quoting
+  // any file it can read, so a link is only read when it is no more private
+  // than this: an internal GitLab project (readable by every user of the
+  // instance) never reads a private one. Pass "public" when it is unknown:
+  // the check fails closed.
+  reviewedVisibility: RepoVisibility;
   adapterFor: (connection: ForgeConnection) => LinkAdapter;
   cache?: ForgeCache | undefined;
   // The review's cancel signal: once it fires, no more forge calls are made.
@@ -28,6 +29,13 @@ export interface ResolvedLinks {
   links: LinkedSource[];
   warnings: string[];
 }
+
+// Who can read a repository, narrowest last. A value outside these (a forge
+// that adds a tier) fails closed on both sides: a link ranks as private and
+// the reviewed repository as public, so the link is skipped, not risked.
+const VISIBILITY_RANK: Partial<Record<string, number>> = { public: 0, internal: 1, private: 2 };
+const PUBLIC = 0;
+const PRIVATE = 2;
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -67,18 +75,18 @@ export async function resolveLinkedRepos(input: ResolveLinkedReposInput): Promis
       continue;
     }
     const forge = input.adapterFor(row.connection);
-    if (!input.reviewedPrivate) {
-      let linkedPrivate: boolean;
-      try {
-        linkedPrivate = (await forge.getRepo(row.externalId)).private;
-      } catch (err) {
-        warnings.push(`Linked repository ${row.fullPath} could not be checked for visibility and was not read: ${message(err)}`);
-        continue;
-      }
-      if (linkedPrivate) {
-        warnings.push(`Linked repository ${row.fullPath} is private and the reviewed repository is public, so it was not read`);
-        continue;
-      }
+    let linkedVisibility: RepoVisibility;
+    try {
+      linkedVisibility = (await forge.getRepo(row.externalId)).visibility;
+    } catch (err) {
+      warnings.push(`Linked repository ${row.fullPath} could not be checked for visibility and was not read: ${message(err)}`);
+      continue;
+    }
+    if ((VISIBILITY_RANK[linkedVisibility] ?? PRIVATE) > (VISIBILITY_RANK[input.reviewedVisibility] ?? PUBLIC)) {
+      warnings.push(
+        `Linked repository ${row.fullPath} is ${linkedVisibility} and the reviewed repository is ${input.reviewedVisibility}, so it was not read`,
+      );
+      continue;
     }
     const ref = link.ref ?? row.defaultBranch;
     let sha: string | null;
@@ -139,8 +147,8 @@ export function allowedLinks(
   return { links, warnings };
 }
 
-// The workspace's repository with this path (case-insensitive), the one added
-// first when two connections hold the same path, as resolveLinkedRepos picks.
+// Every repository of the workspace, oldest first, so a caller picking the
+// first case-insensitive path match agrees with resolveLinkedRepos.
 export async function workspaceRepoPaths(workspaceId: string, db: Prisma.TransactionClient = prisma) {
   const rows = await db.repository.findMany({
     where: { connection: { workspaceId } },

@@ -4,7 +4,7 @@ import { HttpError } from "../lib/httpError.ts";
 import { prisma } from "../lib/prisma.ts";
 import { MISSING_REVISION_MESSAGE, settingsRevision } from "../lib/settingsRevision.ts";
 import { dropRepositoriesFromTargets } from "../services/notifications.ts";
-import { dropLinksTo, workspaceRepoPaths } from "../services/linkedRepos.ts";
+import { allowedLinks, dropLinksTo, workspaceRepoPaths } from "../services/linkedRepos.ts";
 import { loadReviewConfig, repoSettingsCombinedIssues, resolveDashboardLayers, unknownConnectionWarnings } from "../review/config/load.ts";
 import { directorySettingsSchema, normalizeDirectory, type DashboardOverride, type DirectorySetting } from "../review/config/schema.ts";
 import type { CombinedIssue } from "../review/config/resolve.ts";
@@ -541,10 +541,14 @@ export async function getRepoConfig(req: Request, res: Response) {
     connections.map((connection) => connection.name),
     loaded.repoFile,
   );
+  // As the worker applies it: the repository file can only narrow the
+  // dashboard's links, so a link it adds is shown as ignored, not as used.
+  const links = allowedLinks(loaded.config.review.linkedRepositories, repo.linkedRepositories);
   res.json({
     ref: repo.defaultBranch,
     ...loaded,
-    warnings: [...loaded.warnings, ...missing],
+    config: { ...loaded.config, review: { ...loaded.config.review, linkedRepositories: links.links } },
+    warnings: [...loaded.warnings, ...links.warnings, ...missing],
     ...(inherited ? { inherited: { config: inherited.config, sources: inherited.sources } } : {}),
   });
 }

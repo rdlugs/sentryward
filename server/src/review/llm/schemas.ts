@@ -11,6 +11,7 @@ import {
 } from "../core/severity.ts";
 import { SPECIALISTS, type Config } from "../config/schema.ts";
 import { CLAIM_KINDS, type Claim, type Counterpart } from "../core/models.ts";
+import { normalizeCounterpartPath } from "../validate/counterpart.ts";
 
 // What the model is asked to return. Numeric ranges and string lengths are
 // described rather than enforced in the schema, because providers' structured
@@ -311,7 +312,7 @@ function repairCounterpart(value: unknown): Counterpart | null {
   const { repo, path, quote } = counterpart;
   if (typeof repo !== "string" || typeof path !== "string" || typeof quote !== "string") return null;
   if (!repo.trim() || !path.trim() || !quote.trim()) return null;
-  return { repo: repo.trim(), path: path.trim().replace(/^\.\//, ""), quote };
+  return { repo: repo.trim(), path: normalizeCounterpartPath(path), quote };
 }
 
 // A malformed claim is dropped rather than the finding: the claim only ever
