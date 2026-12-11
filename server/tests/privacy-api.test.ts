@@ -155,7 +155,13 @@ describe("workspace privacy", () => {
     expect(res.status).toBe(200);
     expect(res.body.workspace).toEqual({ allowedProviders: ["ollama"], allowedHosts: ["ollama"], localOnly: true, retentionDays: 30 });
     expect(res.body.instance.retentionDays).toBe(90);
-    expect(res.body.effective).toEqual({ localOnly: true, retentionDays: 30 });
+    expect(res.body.effective).toEqual({
+      localOnly: true,
+      retentionDays: 30,
+      allowedProviders: ["ollama"],
+      allowedHosts: ["ollama"],
+    });
+    expect(res.body.stale).toEqual({ allowedProviders: [], allowedHosts: [], retentionDays: false });
   });
 
   it("refuses values wider than the instance allows", async () => {
@@ -176,6 +182,26 @@ describe("workspace privacy", () => {
       retentionDays: ["Must be at most 30 days (the instance limit)"],
     });
     expect(await prisma.workspacePrivacy.count()).toBe(0);
+  });
+
+  it("reports workspace values a later, narrower instance policy left without effect", async () => {
+    const saved = await request(app)
+      .put("/api/privacy")
+      .set("Cookie", owner.cookie)
+      .set(...inWorkspace(teamId))
+      .send({ allowedProviders: ["openai"], allowedHosts: ["a.internal"], localOnly: false, retentionDays: 90 });
+    expect(saved.status).toBe(200);
+    const narrowed = await request(app)
+      .put("/api/admin/settings")
+      .set("Cookie", admin.cookie)
+      .send({ ...OPEN, allowedProviders: ["anthropic"], allowedHosts: ["b.internal"], retentionDays: 30, auditRetentionDays: null });
+    expect(narrowed.status).toBe(200);
+
+    const res = await request(app).get("/api/privacy").set("Cookie", owner.cookie).set(...inWorkspace(teamId));
+
+    expect(res.body.workspace).toMatchObject({ allowedProviders: ["openai"], allowedHosts: ["a.internal"], retentionDays: 90 });
+    expect(res.body.effective).toEqual({ localOnly: false, retentionDays: 30, allowedProviders: [], allowedHosts: [] });
+    expect(res.body.stale).toEqual({ allowedProviders: ["openai"], allowedHosts: ["a.internal"], retentionDays: true });
   });
 
   it("names a one-day instance limit in the singular", async () => {

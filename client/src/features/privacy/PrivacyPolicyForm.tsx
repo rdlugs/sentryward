@@ -1,13 +1,14 @@
-import { useEffect } from "react"
-import { Controller, useForm, type Control } from "react-hook-form"
+import { useEffect, useEffectEvent, type ReactNode } from "react"
+import { Controller, useForm, type Control, type DeepPartial } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { Loader2, RotateCcw } from "lucide-react"
+import { Loader2, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react"
 import { toast } from "sonner"
 import { z } from "zod"
 import { cn } from "cn"
 import { MultiSelect } from "@/components/MultiSelect"
 import { TagInput } from "@/components/TagInput"
 import { UnsavedChangesDialog } from "@/components/UnsavedChangesDialog"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -29,7 +30,7 @@ import { saveBarClass } from "@/features/config/saveBarClass"
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes"
 import { LLM_PROVIDERS } from "@/features/llm-connections/providers"
 import { plural } from "@/lib/plural"
-import { PROVIDER_OPTIONS, type InstanceSettings, type PolicyLayer } from "./api"
+import { PROVIDER_OPTIONS, type InstanceSettings, type PolicyLayer, type PolicyStale } from "./api"
 
 // Days are typed as text so an empty box can mean "no limit".
 const daysField = z
@@ -65,6 +66,19 @@ function toInput(values: PolicyLayer & { auditRetentionDays?: number | null; all
   }
 }
 
+// formState.defaultValues is deeply partial, so compare field by field.
+function sameInput(a: DeepPartial<PolicyInput> | undefined, b: PolicyInput) {
+  return (
+    a !== undefined &&
+    String(a.allowedProviders) === String(b.allowedProviders) &&
+    String(a.allowedHosts) === String(b.allowedHosts) &&
+    a.localOnly === b.localOnly &&
+    a.allowDirectMemberAdd === b.allowDirectMemberAdd &&
+    a.retentionDays === b.retentionDays &&
+    a.auditRetentionDays === b.auditRetentionDays
+  )
+}
+
 function InstanceBadge() {
   return (
     <Badge variant="secondary" className="font-normal">
@@ -72,6 +86,19 @@ function InstanceBadge() {
     </Badge>
   )
 }
+
+// A saved value the instance has since narrowed past: it has no effect, and a
+// save is refused until it is removed, so say so before the admin presses Save.
+function StaleWarning(props: { children: ReactNode }) {
+  return (
+    <p className="flex items-start gap-1.5 text-sm text-amber-700 dark:text-amber-400">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+      <span>{props.children}</span>
+    </p>
+  )
+}
+
+const listed = (items: string[]) => items.join(", ")
 
 // A days box with a unit suffix and one-click presets. The last preset clears
 // the box; presets above `max` (the instance limit) are disabled.
@@ -84,6 +111,8 @@ function RetentionField(props: {
   foreverLabel: string
   hint: string
   max?: number | null
+  // Set when the value is longer than the instance allows.
+  warning?: (value: string) => string | null
   disabled?: boolean
 }) {
   const { max, disabled } = props
@@ -136,6 +165,7 @@ function RetentionField(props: {
             )}
           </div>
           <FieldDescription>{props.hint}</FieldDescription>
+          {props.warning?.(field.value) && <StaleWarning>{props.warning(field.value)}</StaleWarning>}
           {fieldState.invalid && <FieldError errors={[fieldState.error]} />}
         </Field>
       )}
@@ -150,6 +180,8 @@ export function PrivacyPolicyForm(props: {
   values: PolicyLayer | InstanceSettings
   // The instance layer, shown read-only above the workspace's own fields.
   instance?: PolicyLayer
+  // Saved workspace values the instance no longer allows.
+  stale?: PolicyStale
   // REVIEW_RETENTION_DAYS, used while the instance leaves retention unset.
   envRetentionDays?: number | null
   readOnly?: boolean
@@ -158,8 +190,27 @@ export function PrivacyPolicyForm(props: {
   const { scope, instance, readOnly } = props
   const form = useForm<PolicyInput>({ resolver: zodResolver(policySchema), defaultValues: toInput(props.values) })
   const { reset } = form
-  // A save elsewhere (another tab, the instance page) refreshes the form.
-  useEffect(() => reset(toInput(props.values)), [props.values, reset])
+  const dirty = form.formState.isDirty
+  const submitting = form.formState.isSubmitting
+  // The form's baseline is what it was last reset to; `values` moving away
+  // from it while there are edits means a save elsewhere (another tab, another
+  // admin, the instance page).
+  const latest = toInput(props.values)
+  const changedElsewhere = dirty && !submitting && !sameInput(form.formState.defaultValues, latest)
+
+  // A save elsewhere refreshes the form, unless the admin has unsaved edits
+  // here: a refetch on window focus must not silently discard them. Our own
+  // save refreshes `values` too (the mutation sets the query data before it
+  // resolves), so while submitting the answer becomes the new baseline. Rerun
+  // on `dirty` too, so undoing every edit picks up what was held back.
+  const onValues = useEffectEvent((values: typeof props.values) => {
+    if ((submitting || !dirty) && !sameInput(form.formState.defaultValues, toInput(values))) reset(toInput(values))
+  })
+  useEffect(() => onValues(props.values), [props.values, dirty])
+
+  function loadLatest() {
+    reset(toInput(props.values))
+  }
 
   const instanceRetention = instance?.retentionDays ?? null
   const instanceProviders = instance?.allowedProviders ?? []
@@ -181,6 +232,9 @@ export function PrivacyPolicyForm(props: {
         retentionDays,
         auditRetentionDays: toDays(values.auditRetentionDays),
       })
+      // What was saved is the new baseline, even when the server's answer is
+      // unchanged and so never reaches the effect above.
+      reset(values)
       toast.success("Privacy settings saved")
     } catch (error) {
       applyServerErrors(error, form.setError)
@@ -196,12 +250,31 @@ export function PrivacyPolicyForm(props: {
         ? `Empty follows the instance (${plural(instanceRetention, "day")}); a value can only be shorter.`
         : "Empty keeps review data forever."
 
-  const dirty = form.formState.isDirty
+  const stale = props.stale
+  const retentionWarning =
+    scope === "workspace" && instanceRetention !== null
+      ? (value: string) =>
+          /^\d+$/.test(value.trim()) && Number(value) > instanceRetention
+            ? `Longer than the instance limit (${plural(instanceRetention, "day")}), so the limit applies. Shorten or clear it before saving.`
+            : null
+      : undefined
+
   const leaving = useUnsavedChanges(dirty && !readOnly, ["tab"])
 
   return (
     <form onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-6">
       <UnsavedChangesDialog open={leaving.blocked} onKeep={leaving.keep} onDiscard={leaving.discard} />
+      {changedElsewhere && (
+        <Alert>
+          <RefreshCw />
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            These settings were changed elsewhere. Your unsaved edits are kept.
+            <Button type="button" size="sm" variant="outline" onClick={loadLatest}>
+              Load latest
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       <FieldGroup>
         {scope === "instance" && (
           <Controller
@@ -260,6 +333,17 @@ export function PrivacyPolicyForm(props: {
                       aria-invalid={fieldState.invalid}
                     />
                     <FieldDescription>Leave empty to allow every provider.</FieldDescription>
+                    {(() => {
+                      const blocked = field.value.filter((provider) => stale?.allowedProviders.includes(provider))
+                      return blocked.length > 0 ? (
+                        <StaleWarning>
+                          No longer allowed by the instance, so {blocked.length === 1 ? "it has" : "they have"} no
+                          effect:{" "}
+                          {listed(blocked.map((provider) => LLM_PROVIDERS[provider].label))}. Remove{" "}
+                          {blocked.length === 1 ? "it" : "them"} before saving.
+                        </StaleWarning>
+                      ) : null
+                    })()}
                     {fieldState.invalid && <FieldError errors={[fieldState.error]} />}
                   </Field>
                 )}
@@ -312,6 +396,15 @@ export function PrivacyPolicyForm(props: {
                   <FieldDescription>
                     Empty allows every host. Without a port, any port matches; *.example.com matches hosts below it.
                   </FieldDescription>
+                  {(() => {
+                    const blocked = field.value.filter((host) => stale?.allowedHosts.includes(host))
+                    return blocked.length > 0 ? (
+                      <StaleWarning>
+                        Not covered by the instance's hosts, so {blocked.length === 1 ? "it has" : "they have"} no
+                        effect: {listed(blocked)}. Remove {blocked.length === 1 ? "it" : "them"} before saving.
+                      </StaleWarning>
+                    ) : null
+                  })()}
                   {instanceHosts.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
                       Instance allows:
@@ -344,6 +437,7 @@ export function PrivacyPolicyForm(props: {
               foreverLabel={scope === "workspace" && instanceRetention ? "Instance limit" : "No limit"}
               hint={retentionHint}
               max={instanceRetention}
+              warning={retentionWarning}
               disabled={readOnly}
             />
             {scope === "instance" && (
@@ -363,15 +457,15 @@ export function PrivacyPolicyForm(props: {
       {!readOnly && (
         // Pinned while dirty, so Save is reachable from the top of the form.
         <div className={saveBarClass(dirty)}>
-          <Button type="submit" disabled={form.formState.isSubmitting || !dirty}>
-            {form.formState.isSubmitting && <Loader2 className="animate-spin" />}
+          <Button type="submit" disabled={submitting || !dirty}>
+            {submitting && <Loader2 className="animate-spin" />}
             Save privacy settings
           </Button>
           <Button
             type="button"
             variant="ghost"
-            disabled={form.formState.isSubmitting || !dirty}
-            onClick={() => reset(toInput(props.values))}
+            disabled={submitting || !dirty}
+            onClick={loadLatest}
           >
             <RotateCcw />
             Reset

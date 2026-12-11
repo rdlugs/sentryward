@@ -26,7 +26,23 @@ export interface WorkspacePrivacy {
   workspace: PolicyLayer
   // Read-only here: what the instance admins set, with the env fallback applied.
   instance: PolicyLayer
-  effective: { localOnly: boolean; retentionDays: number | null }
+  // The lists both layers allow together: null when neither restricts, empty
+  // when they have nothing in common.
+  effective: {
+    localOnly: boolean
+    retentionDays: number | null
+    allowedProviders: LlmProvider[] | null
+    allowedHosts: string[] | null
+  }
+  // Workspace values saved before the instance narrowed past them; they have
+  // no effect and a save is refused until they are removed.
+  stale: PolicyStale
+}
+
+export interface PolicyStale {
+  allowedProviders: LlmProvider[]
+  allowedHosts: string[]
+  retentionDays: boolean
 }
 
 export type AuditPurpose = "review" | "walkthrough" | "verify" | "probe" | "reply" | "rule_suggest" | "test"

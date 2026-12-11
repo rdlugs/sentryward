@@ -285,3 +285,50 @@ export function patternCovers(outer: string, inner: string): boolean {
   if (!i.name.startsWith("*.")) return hostMatches(outer, { hostname: i.name, port: i.port ?? o.port ?? "" });
   return o.name.startsWith("*.") && i.name.slice(1).endsWith(o.name.slice(1));
 }
+
+export interface OutsideInstance {
+  allowedProviders: ProviderName[];
+  allowedHosts: string[];
+  retentionDays: boolean;
+}
+
+// The values of a workspace layer that the instance does not allow. Saving
+// refuses them; a layer saved before the instance narrowed can still hold
+// them, and the page flags them as having no effect.
+export function outsideInstance(instance: PolicyLayer, layer: PolicyLayer): OutsideInstance {
+  return {
+    allowedProviders: instance.allowedProviders.length
+      ? layer.allowedProviders.filter((provider) => !instance.allowedProviders.includes(provider))
+      : [],
+    allowedHosts: instance.allowedHosts.length
+      ? layer.allowedHosts.filter((host) => !instance.allowedHosts.some((outer) => patternCovers(outer, host)))
+      : [],
+    retentionDays:
+      instance.retentionDays !== null && layer.retentionDays !== null && layer.retentionDays > instance.retentionDays,
+  };
+}
+
+// What both layers' lists allow together, for the page's summary: null when
+// neither restricts, [] when they restrict to nothing in common. checkModel
+// still checks each layer on its own; this only describes the result.
+export function effectiveLists(
+  instance: PolicyLayer,
+  workspace: PolicyLayer,
+): { allowedProviders: ProviderName[] | null; allowedHosts: string[] | null } {
+  return {
+    allowedProviders: intersect(instance.allowedProviders, workspace.allowedProviders, (outer, inner) => outer === inner),
+    allowedHosts: intersect(instance.allowedHosts, workspace.allowedHosts, patternCovers),
+  };
+}
+
+// The patterns of each list that the other covers: `*.example.com` against
+// `a.example.com` leaves `a.example.com`, whichever layer holds which.
+function intersect<T>(instance: T[], workspace: T[], covers: (outer: T, inner: T) => boolean): T[] | null {
+  if (!instance.length) return workspace.length ? workspace : null;
+  if (!workspace.length) return instance;
+  const kept = [
+    ...workspace.filter((inner) => instance.some((outer) => covers(outer, inner))),
+    ...instance.filter((inner) => workspace.some((outer) => covers(outer, inner))),
+  ];
+  return [...new Set(kept)];
+}
