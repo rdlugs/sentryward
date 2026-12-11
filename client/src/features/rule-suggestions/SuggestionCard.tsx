@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react"
 import { Link } from "react-router"
-import { Check, ChevronRight, EyeOff, Loader2, MessageSquare, MessageSquarePlus, X } from "lucide-react"
+import { Check, ChevronRight, EyeOff, Loader2, MessageSquare, MessageSquarePlus, ThumbsUp, X } from "lucide-react"
 import { toast } from "sonner"
 import { SearchableSelect } from "@/components/SearchableSelect"
 import { Badge } from "@/components/ui/badge"
@@ -48,11 +48,13 @@ function plural(count: number, word: string) {
 const EXCERPT_KIND = {
   comment: { label: "Comment", icon: MessageSquare },
   dismissal: { label: "Dismissed finding", icon: EyeOff },
+  endorsement: { label: "Upvoted finding", icon: ThumbsUp },
   request: { label: "Request", icon: MessageSquarePlus },
 } as const
 
-// "2 comments across 2 changes", "3 comments and 1 dismissed finding across 4
-// changes", or for a "/sentryward remember" command where it was asked.
+// "2 comments across 2 changes", "3 comments, 1 dismissed finding and 2
+// upvoted findings across 4 changes", or for a "/sentryward remember" command
+// where it was asked.
 function evidenceSummary(suggestion: RuleSuggestion) {
   const { evidence } = suggestion
   if (suggestion.source === "command") {
@@ -64,8 +66,9 @@ function evidenceSummary(suggestion: RuleSuggestion) {
   const parts = [
     evidence.commentIds.length ? plural(evidence.commentIds.length, "comment") : undefined,
     evidence.findingIds.length ? plural(evidence.findingIds.length, "dismissed finding") : undefined,
+    evidence.endorsedIds?.length ? plural(evidence.endorsedIds.length, "upvoted finding") : undefined,
   ].filter(Boolean)
-  const items = parts.length ? parts.join(" and ") : "no items"
+  const items = parts.length ? [parts.slice(0, -1).join(", "), parts.at(-1)].filter(Boolean).join(" and ") : "no items"
   return `Based on ${items} across ${plural(evidence.changes, "change")}`
 }
 

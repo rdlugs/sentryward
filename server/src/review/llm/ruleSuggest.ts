@@ -15,11 +15,12 @@ const MAX_KNOWN_RULES_CHARS = 8_000;
 
 export const RULE_SUGGEST_SYSTEM_PROMPT = `You help a software team write review rules for Sentryward, an automated code reviewer. A rule is a check applied to every future change: either a description the reviewer model checks, or a regular expression matched against added lines.
 
-You are given the team's review history: comments people left on changed lines, and findings the team dismissed (with the reason and any note). Find conventions that recur across several changes and draft at most ${MAX_SUGGESTIONS} rules that would have caught them.
+You are given the team's review history: comments people left on changed lines, findings the team dismissed (with the reason and any note), and findings the team upvoted (more people gave the reviewer's comment a thumbs up than a thumbs down). Find conventions that recur across several changes and draft at most ${MAX_SUGGESTIONS} rules that would have caught them.
 
 Rules:
-- Only propose a rule that the history clearly supports: cite every evidence id (such as c4 or d2) that backs it. Cite only ids from the evidence list.
+- Only propose a rule that the history clearly supports: cite every evidence id (such as c4, d2 or e5) that backs it. Cite only ids from the evidence list.
 - A rule adds a check; it cannot silence findings. Never propose a rule whose only purpose is to stop the reviewer reporting something. A dismissal is useful only when its note states a convention a rule can enforce.
+- An upvoted finding shows a check the team values. The same kind of finding upvoted on several changes supports a rule that enforces it; a reaction gives no reason, so word the rule from the findings' titles and prefer upvotes backed by comments.
 - Skip one-off remarks, questions, praise, style the team does not repeat, and anything an existing rule already covers.
 - id: lowercase letters, digits, dots, dashes and underscores, at most 64 characters, describing the rule (e.g. no-raw-sql-in-handlers).
 - description: one imperative sentence first, then any detail. At most 1000 characters.
@@ -42,6 +43,9 @@ function evidenceLine(item: EvidenceItem): string {
   const where = `${item.repository}#${item.number} ${item.file}`;
   const text = item.text.replace(/\s+/g, " ").trim().slice(0, MAX_EXCERPT_CHARS);
   if (item.kind === "comment") return `[${item.ref}] comment on ${where}: ${text}`;
+  if (item.kind === "endorsement") {
+    return `[${item.ref}] upvoted finding on ${where} (${item.category}, ${item.upvotes ?? 1} up): ${item.title ?? ""}`;
+  }
   const note = text ? `; note: ${text}` : "";
   return `[${item.ref}] dismissed finding on ${where} (${item.category}, ${item.reason}): ${item.title ?? ""}${note}`;
 }

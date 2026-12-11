@@ -822,6 +822,61 @@ describe("GET /api/findings/stats", () => {
     });
   });
 
+  describe("acceptance", () => {
+    it("weighs dismissals, then thumbs down, then fixes, then thumbs up", async () => {
+      await sync(base);
+      await sync(base, { number: 8 });
+      const all = await rows();
+      expect(all.length).toBeGreaterThanOrEqual(6);
+      const [dismissedUpvoted, fixedDownvoted, fixed, upvoted, tied, invalidatedUpvoted] = all;
+      await prisma.finding.updateMany({ where: { repositoryId: repoId }, data: { category: "bug", ruleId: null } });
+      const resolved = { state: "resolved", resolvedAt: new Date() } as const;
+      await prisma.finding.update({
+        where: { id: dismissedUpvoted!.id },
+        data: { state: "ignored", ignoreReason: "false_positive", reactionsUp: 3, category: "style" },
+      });
+      await prisma.finding.update({ where: { id: fixedDownvoted!.id }, data: { ...resolved, lifecycle: "fixed", reactionsDown: 2 } });
+      await prisma.finding.update({ where: { id: fixed!.id }, data: { ...resolved, lifecycle: "fixed", ruleId: "no-db" } });
+      await prisma.finding.update({ where: { id: upvoted!.id }, data: { reactionsUp: 1, ruleId: "no-db" } });
+      await prisma.finding.update({ where: { id: tied!.id }, data: { reactionsUp: 1, reactionsDown: 1 } });
+      // Not fixed, but upvoted: the reaction decides.
+      await prisma.finding.update({ where: { id: invalidatedUpvoted!.id }, data: { ...resolved, lifecycle: "invalidated", reactionsUp: 2 } });
+
+      const res = await request(app).get("/api/findings/stats").set("Cookie", cookie);
+      expect(res.body.acceptance).toMatchObject({
+        accepted: 3,
+        rejected: 2,
+        undecided: all.length - 5,
+        rate: 60,
+        reactions: { up: 7, down: 3 },
+      });
+      expect(res.body.acceptance.note).toEqual(expect.any(String));
+      // Least accepted first; a group with nothing decided is left out.
+      expect(res.body.acceptance.by.category).toEqual([
+        { key: "style", accepted: 0, rejected: 1, decided: 1, rate: 0 },
+        { key: "bug", accepted: 3, rejected: 1, decided: 4, rate: 75 },
+      ]);
+      expect(res.body.acceptance.by.rule).toEqual([{ key: "no-db", accepted: 2, rejected: 0, decided: 2, rate: 100 }]);
+    });
+
+    it("counts only the workspace's findings in the period", async () => {
+      await sync(base);
+      const [old, recent] = await rows();
+      await prisma.finding.update({
+        where: { id: old!.id },
+        data: { reactionsUp: 1, firstSeenAt: new Date(Date.now() - 40 * 86_400_000) },
+      });
+      await prisma.finding.update({ where: { id: recent!.id }, data: { reactionsDown: 1 } });
+      const other = await createUser("other@example.com");
+      const otherRepo = await createRepo(other.workspace.id, "other/app");
+      await sync(base, { repositoryId: otherRepo });
+      await prisma.finding.updateMany({ where: { repositoryId: otherRepo }, data: { reactionsUp: 5 } });
+
+      const res = await request(app).get("/api/findings/stats").set("Cookie", cookie);
+      expect(res.body.acceptance).toMatchObject({ accepted: 0, rejected: 1, rate: 0, reactions: { up: 0, down: 1 } });
+    });
+  });
+
   it("does not count invalidated findings as resolved", async () => {
     await sync(base);
     const [fixed, invalidated] = await rows();

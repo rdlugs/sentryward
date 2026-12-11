@@ -1,3 +1,4 @@
+import { lockChangeFindings } from "../lib/findingLocks.ts";
 import { prisma } from "../lib/prisma.ts";
 import { normaliseTitle } from "../review/core/fingerprint.ts";
 import { gapIssueRef } from "../review/core/requirementGaps.ts";
@@ -220,7 +221,12 @@ export function threadOperations(existing: FindingRow[], transitions: FindingTra
 export async function syncFindings({ repositoryId, number, jobId, author, result, threads }: SyncFindingsInput): Promise<void> {
   // Retries happen even on a failed run, so their outcome is kept either way.
   if (result.status === "failed") {
-    if (threads) await prisma.$transaction((tx) => recordThreads(tx, repositoryId, number, threads));
+    if (threads) {
+      await prisma.$transaction(async (tx) => {
+        await lockChangeFindings(tx, repositoryId, number);
+        await recordThreads(tx, repositoryId, number, threads);
+      });
+    }
     return;
   }
   const now = new Date();
@@ -228,6 +234,10 @@ export async function syncFindings({ repositoryId, number, jobId, author, result
   const reported = new Map(result.findings.map((finding) => [finding.fingerprint, finding]));
 
   await prisma.$transaction(async (tx) => {
+    // Every row this may write is locked first, in id order (lib/findingLocks.ts):
+    // the writes below go in report order, and the reaction sweep or a bulk
+    // ignore may hold some of the same rows.
+    await lockChangeFindings(tx, repositoryId, number);
     const existing = await tx.finding.findMany({
       where: { repositoryId, number },
       select: { id: true, confidence: true, mergedFingerprints: true, ...KNOWN_FINDING },

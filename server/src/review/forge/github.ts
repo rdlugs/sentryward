@@ -25,7 +25,11 @@ import {
   type ChangeSummary,
   type CommitStatus,
   type ForgeAccount,
+  type FindingReaction,
+  type FindingReactions,
+  type FindingReactionsRead,
   type ForgeAdapter,
+  type ForgeFeedback,
   type ForgeHooks,
   type ForgePublisher,
   type ForgeThreads,
@@ -232,6 +236,13 @@ interface GhComment {
   user: { login: string } | null;
   // Set on a reply: the root comment of its thread.
   in_reply_to_id?: number;
+  // Counts by content, on every comment the API returns.
+  reactions?: { "+1"?: number; "-1"?: number };
+}
+
+interface GhReaction {
+  content: string;
+  user: { login: string; type?: string } | null;
 }
 
 interface GhReview {
@@ -352,7 +363,7 @@ function heldLabel(pull: GhPull, holdLabels: string[] | undefined): string | und
   return (pull.labels ?? []).map((label) => label.name).find((name) => holdLabels.includes(name));
 }
 
-export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, ForgeThreads {
+export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, ForgeThreads, ForgeFeedback {
   readonly provider = "github" as const;
   readonly host: string;
   private http: ForgeHttp;
@@ -864,6 +875,53 @@ export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
       linkHeaderNext,
     );
     return new Set(comments.filter((c) => this.isSelf(c)).flatMap((c) => markersIn(c.body)));
+  }
+
+  // The comment list carries reaction counts, so only comments with a 👍 or 👎
+  // cost a call to learn who gave them. A thread's root carries the marker;
+  // replies (Sentryward's answers) carry none. The list is asked for newest
+  // first, so a reposted finding goes by its newest comment, as on GitLab,
+  // even when that one has no reactions yet, and a change past the page cap
+  // loses its oldest comments, not its newest. When the whole list is read,
+  // every fingerprint asked about is answered for; when it is cut off, only
+  // those whose comment was reached are, and the rest keep their counts.
+  async listFindingReactions(ref: Pick<ForgeRef, "project" | "number">, fingerprints: Set<string>): Promise<FindingReactionsRead> {
+    const { items: comments, complete } = await this.http.paginateUpTo<GhComment>(
+      `${repoApiPath(ref.project)}/pulls/${ref.number}/comments?per_page=100&sort=created&direction=desc`,
+      linkHeaderNext,
+    );
+    const out: FindingReactions[] = [];
+    const seen = new Set<string>();
+    for (const comment of comments) {
+      if (!this.isSelf(comment) || comment.in_reply_to_id) continue;
+      const print = markersIn(comment.body).find((p) => fingerprints.has(p) && !seen.has(p));
+      if (!print) continue;
+      seen.add(print);
+      if (!(comment.reactions?.["+1"] || comment.reactions?.["-1"])) continue;
+      let reactions: GhReaction[];
+      try {
+        reactions = await this.http.paginate<GhReaction>(
+          `${repoApiPath(ref.project)}/pulls/comments/${comment.id}/reactions?per_page=100`,
+          linkHeaderNext,
+        );
+      } catch (err) {
+        // Deleted since the list was read: its reactions went with it.
+        if (isNotFound(err)) continue;
+        throw err;
+      }
+      const kept: FindingReaction[] = [];
+      for (const { content, user } of reactions) {
+        if (user && (content === "+1" || content === "-1")) {
+          kept.push({ login: user.login, up: content === "+1", bot: user.type === "Bot" });
+        }
+      }
+      if (kept.length) out.push({ fingerprint: print, reactions: kept });
+    }
+    return { reactions: out, read: complete ? new Set(fingerprints) : seen };
+  }
+
+  reactorCanWrite(project: string, reactor: FindingReaction): Promise<boolean> {
+    return this.canPush(project, reactor.login);
   }
 
   upsertSummaryComment(ref: ForgeRef, body: string, options?: UpsertOptions): Promise<string | null> {

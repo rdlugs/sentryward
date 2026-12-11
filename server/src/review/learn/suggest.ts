@@ -9,7 +9,9 @@ export interface EvidenceItem {
   // Short handle the model cites ("d3", "c12"), so it never has to copy a
   // database id and a typo cannot cite a real row by accident.
   ref: string;
-  kind: "dismissal" | "comment";
+  // "endorsement": a finding more people with write access gave 👍 than 👎
+  // (worker/reactionSweep.ts), a check the team wants. It carries no text.
+  kind: "dismissal" | "comment" | "endorsement";
   // The finding's or review comment's id.
   id: string;
   repositoryId: string;
@@ -17,10 +19,13 @@ export interface EvidenceItem {
   repository: string;
   number: number;
   file: string;
-  // Dismissals only.
+  // Dismissals and endorsements.
   category?: string;
   title?: string;
+  // Dismissals only.
   reason?: string;
+  // Endorsements only: the 👍 count.
+  upvotes?: number;
   // The dismissal's note or the comment's body: untrusted, written by people
   // on the change.
   text: string;
@@ -69,6 +74,13 @@ function groupKeys(item: EvidenceItem): string[] {
     keys.push(`finding:${item.repositoryId}:${item.category}:${title}`);
     // The same dismissal across repositories points at a workspace rule.
     keys.push(`finding:*:${item.category}:${title}`);
+  }
+  // Kept apart from dismissals: the same kind of finding upvoted on some
+  // changes and dismissed on others is not one convention.
+  if (item.kind === "endorsement" && item.title) {
+    const title = normalizeTitle(item.title);
+    keys.push(`endorsed:${item.repositoryId}:${item.category}:${title}`);
+    keys.push(`endorsed:*:${item.category}:${title}`);
   }
   return keys;
 }
@@ -311,8 +323,11 @@ export function repoLabel(repo: { host: string; fullPath: string }): string {
 }
 
 export interface StoredEvidence {
+  // Dismissed findings.
   findingIds: string[];
   commentIds: string[];
+  // Upvoted findings; absent on suggestions stored before they were evidence.
+  endorsedIds?: string[];
   // Distinct changes cited, so the page can say "across N changes" after the
   // excerpts are trimmed.
   changes: number;
@@ -335,7 +350,9 @@ export interface StoredEvidence {
 // retention once the comment or dismissal it quotes is past the cutoff; the
 // ids and counts stay.
 export function storedEvidence(items: EvidenceItem[]): StoredEvidence {
+  const endorsedIds = items.filter((item) => item.kind === "endorsement").map((item) => item.id);
   return {
+    ...(endorsedIds.length ? { endorsedIds } : {}),
     findingIds: items.filter((item) => item.kind === "dismissal").map((item) => item.id),
     commentIds: items.filter((item) => item.kind === "comment").map((item) => item.id),
     changes: new Set(items.map(changeKey)).size,
@@ -345,7 +362,7 @@ export function storedEvidence(items: EvidenceItem[]): StoredEvidence {
       repository: item.repository,
       number: item.number,
       file: item.file,
-      text: (item.kind === "dismissal" ? [item.title, item.text].filter(Boolean).join(": ") : item.text).slice(0, MAX_EXCERPT_CHARS),
+      text: (item.kind === "comment" ? item.text : [item.title, item.text].filter(Boolean).join(": ")).slice(0, MAX_EXCERPT_CHARS),
       at: item.at.toISOString(),
     })),
   };

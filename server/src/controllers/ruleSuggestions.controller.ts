@@ -181,6 +181,8 @@ export async function stripRepositoryEvidence(
       ...(Array.isArray(evidence.excerpts) ? { excerpts: evidence.excerpts.filter((excerpt) => !isThisRepo(excerpt)) } : {}),
       ...(Array.isArray(evidence.commentIds) ? { commentIds: evidence.commentIds.filter((id) => !commentIds.has(id)) } : {}),
       ...(Array.isArray(evidence.findingIds) ? { findingIds: evidence.findingIds.filter((id) => !findingIds.has(id)) } : {}),
+      // Upvoted findings are cited through the same suggestionId.
+      ...(Array.isArray(evidence.endorsedIds) ? { endorsedIds: evidence.endorsedIds.filter((id) => !findingIds.has(id)) } : {}),
     };
     await tx.ruleSuggestion.update({ where: { id: row.id }, data: { evidence: next as Prisma.InputJsonValue } });
   }

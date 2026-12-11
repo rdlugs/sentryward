@@ -1,8 +1,8 @@
 import type { z } from "zod";
 import type { ForgeConnection, Repository } from "../../generated/prisma/client.ts";
-import type { ForgeAccount, ForgeAdapter, ForgeHooks, ForgePublisher, ForgeThreads } from "../../review/forge/types.ts";
+import type { ForgeAccount, ForgeAdapter, ForgeFeedback, ForgeHooks, ForgePublisher, ForgeThreads } from "../../review/forge/types.ts";
 
-export type Forge = ForgeAdapter & ForgePublisher & ForgeHooks & ForgeThreads;
+export type Forge = ForgeAdapter & ForgePublisher & ForgeHooks & ForgeThreads & ForgeFeedback;
 
 export type RepoWithConnection = Repository & { connection: ForgeConnection };
 

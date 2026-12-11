@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ForgeHttp, type FetchLike } from "../src/review/forge/http.ts";
+import { ForgeHttp, linkHeaderNext, type FetchLike } from "../src/review/forge/http.ts";
 
 // A fetch that accepts the connection and never answers, honoring the signal
 // the way real fetch does: the returned promise rejects when it aborts.
@@ -70,5 +70,28 @@ describe("ForgeHttp errors", () => {
       status: 422,
       message: expect.stringMatching(/Unprocessable Entity: Review Can not approve your own pull request; invalid$/),
     });
+  });
+});
+
+describe("ForgeHttp pagination", () => {
+  // Pages of one item each, every page linking to the next until `pages`.
+  const pagedFetch = (pages: number): FetchLike => async (url: string) => {
+    const page = Number(new URL(url).searchParams.get("page") ?? "1");
+    const headers: Record<string, string> =
+      page < pages ? { link: `<https://forge.acme.com/items?page=${page + 1}>; rel="next"` } : {};
+    return new Response(JSON.stringify([page]), { headers });
+  };
+
+  it("says a list stopped at the page cap is not complete", async () => {
+    const result = await http(pagedFetch(5)).paginateUpTo<number>("https://forge.acme.com/items?page=1", linkHeaderNext, 3);
+    expect(result).toEqual({ items: [1, 2, 3], complete: false });
+  });
+
+  it("says a list read to its end is complete, even on the last page the cap allows", async () => {
+    expect(await http(pagedFetch(3)).paginateUpTo<number>("https://forge.acme.com/items?page=1", linkHeaderNext, 3)).toEqual({
+      items: [1, 2, 3],
+      complete: true,
+    });
+    expect(await http(pagedFetch(3)).paginate<number>("https://forge.acme.com/items?page=1", linkHeaderNext, 3)).toEqual([1, 2, 3]);
   });
 });

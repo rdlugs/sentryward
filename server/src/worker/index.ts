@@ -11,6 +11,7 @@ import { executeRemember } from "./executeRemember.ts";
 import { executeReply } from "./executeReply.ts";
 import { runRetention } from "./retention.ts";
 import { sweepClosedChanges } from "./backlogSweep.ts";
+import { sweepReactions } from "./reactionSweep.ts";
 import { applyPendingMerges } from "../services/backlog.ts";
 import { runBudgetAlertPage, sendAdminEmails } from "./budgetAlerts.ts";
 import { runNextRuleSuggestions } from "./ruleSuggestions.ts";
@@ -33,6 +34,13 @@ let lastPruneAt = 0;
 // Each pass asks the forge about a small batch, so it runs more often than retention.
 const BACKLOG_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
 let lastSweepAt = 0;
+// Reactions on inline comments (reactionSweep.ts); each change is read at most
+// daily while open, so a pass mostly finds nothing due. One pass at a time, in
+// the background: a batch can cost hundreds of forge calls, and claims must
+// not wait on it.
+const REACTION_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+let lastReactionSweepAt = 0;
+let reacting: Promise<void> | null = null;
 // Merges recorded by webhooks, reviews and the sweep are applied here, so a
 // merged change reaches the backlog within about this long of its last review.
 const BACKLOG_APPLY_INTERVAL_MS = 30 * 1000;
@@ -204,6 +212,25 @@ async function sweepBacklog(): Promise<void> {
   }
 }
 
+// Starts a pass reading reactions on Sentryward's inline comments
+// (reactionSweep.ts), if none is running. Like prune, the time is set first so
+// a failing sweep waits for the next interval. A shutdown stops it between
+// changes, and drain waits for the one in progress.
+function readReactions(): void {
+  if (reacting || stopping || Date.now() - lastReactionSweepAt < REACTION_SWEEP_INTERVAL_MS) return;
+  lastReactionSweepAt = Date.now();
+  reacting = sweepReactions({ shouldStop: () => stopping })
+    .then((r) => {
+      if (r.updated || r.failed) {
+        console.log(`[worker] reaction sweep: read ${r.checked} change(s), ${r.updated} finding(s) updated, ${r.failed} failed`);
+      }
+    })
+    .catch((err) => console.error("[worker] reaction sweep failed", err))
+    .finally(() => {
+      reacting = null;
+    });
+}
+
 // A review may run for up to WORKER_MAX_RUN_MS, longer than a deploy should
 // wait, and a worker killed mid-run leaves its jobs running until stale-lock
 // recovery retries them on a fresh attempt. So in-flight work gets
@@ -225,13 +252,13 @@ async function drain(): Promise<void> {
   const deadline = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => resolve("timeout"), env.WORKER_SHUTDOWN_DRAIN_MS);
   });
-  const pending = () => [...running, ...deliveries, ...(suggesting ? [suggesting] : [])];
+  const pending = () => [...running, ...deliveries, ...(suggesting ? [suggesting] : []), ...(reacting ? [reacting] : [])];
   const outcome = await Promise.race([Promise.allSettled(pending()), deadline]);
   clearTimeout(timer);
   if (outcome !== "timeout") return;
   if (inFlight.size === 0) {
-    // Only replies, sends and a rule-suggestion run left: nothing to hand
-    // back, so let them finish.
+    // Only replies, sends, a rule-suggestion run and a reaction sweep left:
+    // nothing to hand back, so let them finish.
     await Promise.allSettled(pending());
     return;
   }
@@ -297,6 +324,9 @@ async function loop(): Promise<void> {
     } catch (err) {
       console.error("[worker] backlog sweep failed", err);
     }
+    // After the backlog sweep, which records the closes this reads by. Starts
+    // in the background and handles its own errors.
+    readReactions();
     try {
       await prune();
     } catch (err) {

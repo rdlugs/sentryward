@@ -319,6 +319,48 @@ export interface ForgePublisher {
   setThreadsResolved(ref: ForgeRef, fingerprints: string[], resolved: boolean): Promise<ThreadResult>;
 }
 
+// One 👍 or 👎 on a finding's inline comment. userId is GitLab's, which its
+// access check needs; GitHub goes by login.
+export interface FindingReaction {
+  login: string;
+  userId?: number;
+  up: boolean;
+  bot: boolean;
+}
+
+export interface FindingReactions {
+  fingerprint: string;
+  reactions: FindingReaction[];
+}
+
+// What one read learned. `read` names the fingerprints the forge answered for:
+// their counts are replaced, and one absent from `reactions` has none left
+// (including when no comment carries its marker any more). A fingerprint
+// outside `read` was not asked about, or its comment lay past a list the
+// forge's page cap cut off, and keeps its counts.
+export interface FindingReactionsRead {
+  reactions: FindingReactions[];
+  read: Set<string>;
+}
+
+// Most inline comments one read asks about, newest first, where the forge needs
+// a call per comment (GitLab). A change with more keeps its older counts: they
+// are left out of `read`.
+export const MAX_REACTION_COMMENTS = 50;
+
+// Implicit feedback on findings (worker/reactionSweep.ts). Neither forge sends
+// a webhook every connection already has for reactions, so they are polled.
+export interface ForgeFeedback {
+  // 👍/👎 on Sentryward's own inline comments for these fingerprints, found by
+  // the hidden marker in each thread's first comment. Other reactions are
+  // left out; a comment with none is absent. When a finding's comment was
+  // posted more than once, the newest one speaks for it.
+  listFindingReactions(ref: Pick<ForgeRef, "project" | "number">, fingerprints: Set<string>): Promise<FindingReactionsRead>;
+  // Whether the reactor may push to the repository: only they count, as only
+  // they teach rules (services/reviewComments.ts).
+  reactorCanWrite(project: string, reactor: FindingReaction): Promise<boolean>;
+}
+
 // Conversation in Sentryward's inline threads: people replying to a finding.
 export interface ForgeThreads {
   // The first comment of an inline thread (GitHub: root comment id; GitLab:
