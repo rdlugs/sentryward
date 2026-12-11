@@ -31,7 +31,8 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 - Audit log period filter (#351): the **Audit log** tab (workspace and
   instance) gains a **Period** filter, with last 24 hours, 7 days and 30
   days, or a custom range of days in the viewer's time zone (both days
-  included whole; a range entered backwards is applied in order). It is
+  included whole; a range entered backwards is applied in order, and a day
+  the date input cannot hold yet, such as a 5-digit year, is left out). It is
   shown as a filter chip (removing it clears the custom dates) and sent to
   both the list and the export, so an export past the 100,000-row cap can
   be split by date. A preset counts back from when the list loads (to the

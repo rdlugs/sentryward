@@ -185,6 +185,11 @@ describe("Privacy page", () => {
     expect(await screen.findByText("Not allowed on this instance: x.lan")).toBeInTheDocument()
     expect(spy.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false)
 
+    // Revalidating on an unrelated edit keeps the message while the host stays.
+    await userEvent.type(screen.getByLabelText("Allowed hosts"), "b.internal{Enter}")
+    expect(screen.getByText("Not allowed on this instance: x.lan")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Remove b.internal" }))
+
     // A covered host alone saves.
     await userEvent.click(screen.getByRole("button", { name: "Remove X.LAN" }))
     await userEvent.click(screen.getByRole("button", { name: "Save privacy settings" }))
@@ -297,6 +302,25 @@ describe("Privacy page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Export" }))
     await userEvent.click(await screen.findByRole("menuitem", { name: "CSV" }))
     await waitFor(() => expect(urls()).toContain(`/api/privacy/audit-log/export?${range}&format=csv`))
+  })
+
+  it("leaves out a custom day the date input cannot parse yet", async () => {
+    const spy = mockApi({ "GET /api/privacy": PRIVACY, "GET /api/privacy/audit-log": AUDIT })
+    const urls = () => spy.mock.calls.map(([url]) => String(url))
+    renderWithProviders(<App />, { route: "/privacy?tab=audit" })
+
+    await screen.findByText("anthropic/claude-sonnet-4-5")
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }))
+    await userEvent.click(screen.getByRole("combobox", { name: "Period" }))
+    await userEvent.click(await screen.findByRole("option", { name: "Custom range" }))
+    // Chrome lets the year take up to 6 digits while it is typed.
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "20261-11-01" } })
+    expect(screen.getByLabelText("From")).toHaveValue("20261-11-01")
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-30" } })
+
+    const to = new URLSearchParams({ to: new Date("2026-11-30T23:59:59.999").toISOString() }).toString()
+    expect(await screen.findByText("until 2026-11-30")).toBeInTheDocument()
+    await waitFor(() => expect(urls()).toContain(`/api/privacy/audit-log?${to}&page=1&limit=10`))
   })
 
   it("applies a reversed custom range in order and clears it with its chip", async () => {

@@ -76,12 +76,13 @@ function presetStart(preset: PeriodPreset, now = Date.now()): string {
 
 // A date input's YYYY-MM-DD, read as a day in the viewer's time zone (a string
 // without a zone parses as local time), so the range is the days they picked.
-function localDayStart(day: string): string {
-  return new Date(`${day}T00:00:00`).toISOString()
-}
-
-function localDayEnd(day: string): string {
-  return new Date(`${day}T23:59:59.999`).toISOString()
+// Null while it is not such a day yet: Chrome lets the year take up to 6
+// digits, which Date cannot parse in this form, and toISOString() on the
+// Invalid Date would throw during render.
+function parseLocalDay(day: string, end = false): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null
+  const date = new Date(`${day}T${end ? "23:59:59.999" : "00:00:00"}`)
+  return Number.isNaN(date.getTime()) ? null : date
 }
 
 const tokens = new Intl.NumberFormat()
@@ -97,9 +98,15 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
   // YYYY-MM-DD from the date inputs, sent as local day boundaries.
   const [customFrom, setCustomFrom] = useState("")
   const [customTo, setCustomTo] = useState("")
-  // A From after To is applied in order rather than matching nothing.
+  // A day the input cannot hold yet is left out rather than applied, and a From
+  // after To is applied in order rather than matching nothing (compared as
+  // dates: as text, years of different lengths sort wrongly).
+  const fromDay = parseLocalDay(customFrom)
+  const toDay = parseLocalDay(customTo)
   const [rangeStart, rangeEnd] =
-    customFrom && customTo && customFrom > customTo ? [customTo, customFrom] : [customFrom, customTo]
+    fromDay && toDay && fromDay.getTime() > toDay.getTime()
+      ? [customTo, customFrom]
+      : [fromDay ? customFrom : "", toDay ? customTo : ""]
   const [query, setQuery] = useState("")
   const [exporting, setExporting] = useState(false)
   const q = useDebounced(query.trim())
@@ -108,8 +115,8 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
     let from: string | undefined
     let to: string | undefined
     if (period === CUSTOM) {
-      from = rangeStart ? localDayStart(rangeStart) : undefined
-      to = rangeEnd ? localDayEnd(rangeEnd) : undefined
+      from = parseLocalDay(rangeStart)?.toISOString()
+      to = parseLocalDay(rangeEnd, true)?.toISOString()
     } else if (period in PERIOD_PRESETS) {
       from = presetStart(period as PeriodPreset)
     }
