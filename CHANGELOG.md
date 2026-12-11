@@ -27,14 +27,19 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   "upvoted finding" evidence for rule suggestions (grouped apart from
   dismissals, cited once, `endorsedIds` in the stored evidence). GitLab reads
   at most the 50 newest threads per change, and older findings keep the
-  counts read before; a finding posted more than once goes by its newest
-  comment on both forges, and a comment deleted mid-read is skipped without
+  counts read before; a comment list cut off at the forge's page limit
+  likewise answers only for the comments it reached (GitHub's is read newest
+  first), so no count is reset for want of reading it; a finding posted more
+  than once goes by its newest comment on both forges, and a comment deleted
+  mid-read is skipped without
   losing the rest of the change. A change whose read fails is tried again
-  after an hour rather than heading every batch. The sweep runs in the
-  background, so it never holds up claiming reviews, stops between changes on
-  shutdown, and locks findings in the same order as rule suggestions so the
-  two cannot deadlock. The forge adapters gain `listFindingReactions` and
-  `reactorCanWrite`.
+  after an hour rather than heading every batch, and a reactor's access check
+  that fails is asked again for their next change rather than failing the
+  rest of the batch. The sweep runs in the background, so it never holds up
+  claiming reviews, stops between changes on shutdown, and locks findings in
+  id order, as do rule suggestions, a review's finding sync and bulk ignore,
+  so none of them can deadlock with another. The forge adapters gain
+  `listFindingReactions` and `reactorCanWrite`.
 - Git history as review context: `review.history` (off by default; **Git
   history** under Scope and context, or `history:` in `.sentryward.yaml` with
   `enabled`, `lookback_days` and `max_commits`) shows each pass a `HISTORY`

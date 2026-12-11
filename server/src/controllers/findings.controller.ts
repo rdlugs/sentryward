@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { lockFindingIds } from "../lib/findingLocks.ts";
 import { HttpError } from "../lib/httpError.ts";
 import { prisma } from "../lib/prisma.ts";
 import { median, percent } from "../lib/stats.ts";
@@ -419,15 +420,19 @@ export async function bulkIgnoreFindings(req: Request, res: Response) {
   // "invalidated" once it is ignored. Filtered in the write, not from the read
   // above, so a lifecycle change the worker makes in between is still caught.
   const ignoredAt = new Date();
-  await prisma.$transaction([
-    prisma.finding.updateMany({
+  // The rows are locked in id order first (lib/findingLocks.ts): an update's
+  // own row order is the planner's, and a run's finding sync or the reaction
+  // sweep may hold some of the same rows.
+  await prisma.$transaction(async (tx) => {
+    await lockFindingIds(tx, ids);
+    await tx.finding.updateMany({
       where: { id: { in: ids } },
       data: { state: "ignored", ignoredAt, ignoreReason: reason, ignoreNote: note || null, resolvedAt: null },
-    }),
-    prisma.finding.updateMany({
+    });
+    await tx.finding.updateMany({
       where: { id: { in: ids }, lifecycle: { in: ["fixed", "invalidated"] } },
       data: { lifecycle: "still_open" },
-    }),
-  ]);
+    });
+  });
   res.json({ updated: ids.length });
 }

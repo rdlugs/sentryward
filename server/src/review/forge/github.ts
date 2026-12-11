@@ -879,18 +879,20 @@ export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
 
   // The comment list carries reaction counts, so only comments with a 👍 or 👎
   // cost a call to learn who gave them. A thread's root carries the marker;
-  // replies (Sentryward's answers) carry none. The list is oldest first; it is
-  // walked newest first so a reposted finding goes by its newest comment, as
-  // on GitLab, even when that one has no reactions yet. The whole list is
-  // read, so every fingerprint asked about is answered for.
+  // replies (Sentryward's answers) carry none. The list is asked for newest
+  // first, so a reposted finding goes by its newest comment, as on GitLab,
+  // even when that one has no reactions yet, and a change past the page cap
+  // loses its oldest comments, not its newest. When the whole list is read,
+  // every fingerprint asked about is answered for; when it is cut off, only
+  // those whose comment was reached are, and the rest keep their counts.
   async listFindingReactions(ref: Pick<ForgeRef, "project" | "number">, fingerprints: Set<string>): Promise<FindingReactionsRead> {
-    const comments = await this.http.paginate<GhComment>(
-      `${repoApiPath(ref.project)}/pulls/${ref.number}/comments?per_page=100`,
+    const { items: comments, complete } = await this.http.paginateUpTo<GhComment>(
+      `${repoApiPath(ref.project)}/pulls/${ref.number}/comments?per_page=100&sort=created&direction=desc`,
       linkHeaderNext,
     );
     const out: FindingReactions[] = [];
     const seen = new Set<string>();
-    for (const comment of [...comments].reverse()) {
+    for (const comment of comments) {
       if (!this.isSelf(comment) || comment.in_reply_to_id) continue;
       const print = markersIn(comment.body).find((p) => fingerprints.has(p) && !seen.has(p));
       if (!print) continue;
@@ -915,7 +917,7 @@ export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
       }
       if (kept.length) out.push({ fingerprint: print, reactions: kept });
     }
-    return { reactions: out, read: new Set(fingerprints) };
+    return { reactions: out, read: complete ? new Set(fingerprints) : seen };
   }
 
   reactorCanWrite(project: string, reactor: FindingReaction): Promise<boolean> {

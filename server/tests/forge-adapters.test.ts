@@ -1346,7 +1346,7 @@ describe("listFindingReactions", () => {
   it("reads who reacted on GitHub only for its own root comments with a 👍 or 👎", async () => {
     const stub = fetchStub([
       {
-        url: /\/repos\/acme\/web\/pulls\/42\/comments\?per_page=100$/,
+        url: /\/repos\/acme\/web\/pulls\/42\/comments\?per_page=100&sort=created&direction=desc$/,
         body: [
           // Wanted, with reactions: read.
           { id: 1, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "+1": 2, "-1": 1 } },
@@ -1390,13 +1390,14 @@ describe("listFindingReactions", () => {
   it("goes by the newest GitHub comment when a finding was posted more than once", async () => {
     const stub = fetchStub([
       {
-        url: /\/pulls\/42\/comments\?per_page=100$/,
+        url: /\/pulls\/42\/comments\?per_page=100&sort=created&direction=desc$/,
         body: [
-          { id: 1, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "+1": 2 } },
-          { id: 5, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "-1": 1 } },
-          { id: 2, body: marked(OTHER), user: { login: "bot[bot]" }, reactions: { "+1": 1 } },
+          // Newest first, as asked for.
           // Reposted with no reactions yet: the older comment's no longer count.
           { id: 6, body: marked(OTHER), user: { login: "bot[bot]" }, reactions: {} },
+          { id: 5, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "-1": 1 } },
+          { id: 2, body: marked(OTHER), user: { login: "bot[bot]" }, reactions: { "+1": 1 } },
+          { id: 1, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "+1": 2 } },
         ],
       },
       { url: /\/pulls\/comments\/5\/reactions\?per_page=100$/, body: [{ content: "-1", user: { login: "bob", type: "User" } }] },
@@ -1413,7 +1414,7 @@ describe("listFindingReactions", () => {
   it("skips a GitHub comment deleted while its reactions are read, keeping the others", async () => {
     const stub = fetchStub([
       {
-        url: /\/pulls\/42\/comments\?per_page=100$/,
+        url: /\/pulls\/42\/comments\?per_page=100&sort=created&direction=desc$/,
         body: [
           { id: 1, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "+1": 1 } },
           { id: 4, body: marked(OTHER), user: { login: "bot[bot]" }, reactions: { "+1": 1 } },
@@ -1433,7 +1434,7 @@ describe("listFindingReactions", () => {
   it("skips GitHub comments with no 👍 or 👎 without a call", async () => {
     const stub = fetchStub([
       {
-        url: /\/pulls\/42\/comments\?per_page=100$/,
+        url: /\/pulls\/42\/comments\?per_page=100&sort=created&direction=desc$/,
         body: [{ id: 1, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "+1": 0, "-1": 0 } }],
       },
     ]);
@@ -1446,7 +1447,24 @@ describe("listFindingReactions", () => {
     expect(stub.calls).toHaveLength(1);
   });
 
-  it("asks GitHub whether a reactor can push", async () => {
+    it("answers only for the GitHub comments it reached when the list is cut off", async () => {
+    const page = (id: number, fp: string) => [{ id, body: marked(fp), user: { login: "bot[bot]" }, reactions: {} }];
+    const next = (n: number) => ({
+      link: `<https://api.github.com/repos/acme/web/pulls/42/comments?per_page=100&sort=created&direction=desc&page=${n}>; rel="next"`,
+    });
+    // Every page links to another: the read stops at the page cap with more left.
+    const stub = fetchStub([
+      { url: /direction=desc$/, body: page(1, FP), headers: next(2) },
+      { url: /direction=desc&page=\d+$/, body: page(2, "aaaaaaaaaaaaaaaa"), headers: next(3) },
+    ]);
+    const gh = new GitHubAdapter({ host: "github.com", token: async () => "tok", fetch: stub.fetch, selfLogin: "bot[bot]" });
+
+    const answer = await gh.listFindingReactions({ project: "acme/web", number: 42 }, new Set([FP, OTHER]));
+    // OTHER's comment may lie past the cap: it keeps its counts.
+    expect(answer).toEqual({ reactions: [], read: new Set([FP]) });
+  });
+
+it("asks GitHub whether a reactor can push", async () => {
     const stub = fetchStub([
       { url: /\/collaborators\/alice\/permission$/, body: { role_name: "write" } },
       { url: /\/collaborators\/eve\/permission$/, status: 404, body: { message: "Not Found" } },
@@ -1520,6 +1538,25 @@ describe("listFindingReactions", () => {
     // Newest first: the last discussion listed is read, the first ten are not.
     expect(read[0]).toBe(60);
     expect(read).not.toContain(10);
+  });
+
+  it("answers only for the GitLab threads it reached when the discussion list is cut off", async () => {
+    const note = (id: number, body: string) => ({ id, body, system: false, author: { username: "bot" } });
+    // Every page says there is another: the read stops at the page cap, well
+    // under the thread cap, with more left.
+    const stub = fetchStub([
+      {
+        url: /\/merge_requests\/7\/discussions\?per_page=100(&page=\d+)?$/,
+        body: [{ id: "d1", notes: [note(11, marked(FP))] }],
+        headers: { "x-next-page": "2" },
+      },
+      { url: /\/notes\/11\/award_emoji/, body: [] },
+    ]);
+    const gl = new GitLabAdapter({ host: "gitlab.acme.com", token: async () => "glpat", fetch: stub.fetch, selfLogin: "bot" });
+
+    const answer = await gl.listFindingReactions({ project: "team/app", number: 7 }, new Set([FP, OTHER]));
+    // OTHER's thread may lie past the cap: it keeps its counts.
+    expect(answer).toEqual({ reactions: [], read: new Set([FP]) });
   });
 
   it("skips a GitLab note deleted while its awards are read, keeping the others", async () => {

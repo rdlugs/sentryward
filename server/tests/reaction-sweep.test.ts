@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { prisma } from "../src/lib/prisma.ts";
 import type { Prisma } from "../src/generated/prisma/client.ts";
 import { ForgeError } from "../src/review/forge/http.ts";
 import type { FindingReaction, FindingReactions } from "../src/review/forge/types.ts";
 import { countAllowed, sweepReactions } from "../src/worker/reactionSweep.ts";
+import { syncFindings } from "../src/worker/syncFindings.ts";
+import { sampleResult } from "./helpers/result.ts";
 import { createUser } from "./helpers/users.ts";
 
 const HOUR_MS = 3_600_000;
@@ -257,6 +260,34 @@ describe("sweepReactions", () => {
     ]);
   });
 
+  it("asks again about a person whose access check failed, rather than failing the rest of the batch", async () => {
+    // Unread first: change 1 is read before change 2.
+    await finding(1, "fp-a");
+    await finding(2, "fp-b", { reactionsReadAt: new Date(now.getTime() - 2 * DAY_MS) });
+    const answers: Record<number, FindingReactions[]> = {
+      1: [{ fingerprint: "fp-a", reactions: [reaction("alice", true)] }],
+      2: [{ fingerprint: "fp-b", reactions: [reaction("alice", true)] }],
+    };
+    let checks = 0;
+    const forge = {
+      listFindingReactions: async (ref: { number: number }, fingerprints: Set<string>) => ({
+        reactions: answers[ref.number]!,
+        read: new Set(fingerprints),
+      }),
+      // The forge fails the first lookup only.
+      reactorCanWrite: async () => {
+        if (checks++ === 0) throw new ForgeError(502, "Bad gateway");
+        return true;
+      },
+      isSelfLogin: () => false,
+    };
+
+    expect(await sweepReactions({ now, forgeFor: () => forge })).toEqual({ checked: 1, updated: 1, failed: 1 });
+    expect(checks).toBe(2);
+    expect(await counts(1)).toEqual([["fp-a", 0, 0, null]]);
+    expect(await counts(2)).toEqual([["fp-b", 1, 0, now.toISOString()]]);
+  });
+
   it("stops between changes when asked to", async () => {
     await finding(1, "fp-a");
     await finding(2, "fp-b");
@@ -266,5 +297,60 @@ describe("sweepReactions", () => {
     const result = await sweepReactions({ now, forgeFor, shouldStop: () => calls++ > 0 });
     expect(result.checked).toBe(1);
     expect(asked).toHaveLength(1);
+  });
+});
+
+describe("locking", () => {
+  const waitUntil = async (check: () => Promise<boolean>) => {
+    for (let tries = 0; tries < 200; tries++) {
+      if (await check()) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error("timed out waiting");
+  };
+
+  it("has a review's finding sync lock a change's findings in id order, as the sweep does", async () => {
+    const low = "00000000-0000-4000-8000-000000000001";
+    const high = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+    // The higher id is inserted first and has the first fingerprint, so a
+    // sync that locked rows by insertion or index order would take it first.
+    await finding(1, "fp-a", { id: high });
+    await finding(1, "fp-b", { id: low });
+
+    // Another transaction (the sweep, say) holds the lower row.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const holding = new Promise<void>((resolve) => (locked = resolve));
+    const holder = prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM findings WHERE id = ${low}::uuid FOR NO KEY UPDATE`;
+        locked();
+        await released;
+      },
+      { timeout: 20_000 },
+    );
+    await holding;
+
+    const result = { ...(await sampleResult()), findings: [], lifecycle: undefined };
+    const sync = syncFindings({ repositoryId: repoId, number: 1, jobId: randomUUID(), result });
+    await waitUntil(async () => {
+      const [{ waiting }] = await prisma.$queryRaw<{ waiting: number }[]>`
+        SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'
+      `;
+      return waiting > 0;
+    });
+
+    // The sync waits on the lower row without holding the higher one, so a
+    // holder of the lower row may still take the higher one: no cycle.
+    const taken = await prisma.$transaction((tx) =>
+      tx.$queryRaw<{ id: string }[]>`SELECT id FROM findings WHERE id = ${high}::uuid FOR NO KEY UPDATE NOWAIT`,
+    );
+    expect(taken).toEqual([{ id: high }]);
+
+    release();
+    await holder;
+    await sync;
   });
 });

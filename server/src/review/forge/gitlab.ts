@@ -842,10 +842,14 @@ export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
   // Discussions do not carry award counts, so each wanted thread costs a call:
   // capped at the newest MAX_REACTION_COMMENTS. Webhooks do not say whether a
   // user is a bot either; the users API does, asked once per user. Under the
-  // cap every fingerprint asked about is answered for; past it, only the
-  // threads read are, and the older ones keep their counts.
+  // cap every fingerprint asked about is answered for; past it, or when the
+  // discussion list itself was cut off at the page cap (it cannot be asked
+  // for newest first), only the threads read are, and the rest keep their counts.
   async listFindingReactions(ref: Pick<ForgeRef, "project" | "number">, fingerprints: Set<string>): Promise<FindingReactionsRead> {
-    const discussions = await this.http.paginate<GlDiscussion>(`${this.mergeRequest(ref)}/discussions?per_page=100`, nextPage);
+    const { items: discussions, complete } = await this.http.paginateUpTo<GlDiscussion>(
+      `${this.mergeRequest(ref)}/discussions?per_page=100`,
+      nextPage,
+    );
     const wanted: { fingerprint: string; noteId: number }[] = [];
     const seen = new Set<string>();
     let capped = false;
@@ -885,7 +889,7 @@ export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
       }
       if (kept.length) out.push({ fingerprint, reactions: kept });
     }
-    return { reactions: out, read: capped ? new Set(seen) : new Set(fingerprints) };
+    return { reactions: out, read: capped || !complete ? new Set(seen) : new Set(fingerprints) };
   }
 
   async reactorCanWrite(project: string, reactor: FindingReaction): Promise<boolean> {

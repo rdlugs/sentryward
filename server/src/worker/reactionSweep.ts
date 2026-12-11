@@ -1,4 +1,4 @@
-import type { Prisma } from "../generated/prisma/client.ts";
+import { lockChangeFindings } from "../lib/findingLocks.ts";
 import { prisma } from "../lib/prisma.ts";
 import { isNotFound } from "../review/forge/http.ts";
 import type { FindingReactions, ForgeFeedback, ForgeThreads } from "../review/forge/types.ts";
@@ -89,7 +89,9 @@ export async function sweepReactions({
   });
   const byId = new Map(repos.map((repo) => [repo.id, repo]));
   // One permission lookup per person and repository for the whole batch: the
-  // same reviewers react across a repository's changes.
+  // same reviewers react across a repository's changes. A lookup that fails is
+  // not kept: one forge error must not fail every later change that person
+  // reacted on, so the next change asks again.
   const canWrite = new Map<string, Promise<boolean>>();
   for (const { repository_id: repositoryId, number } of candidates) {
     if (shouldStop()) break;
@@ -103,7 +105,15 @@ export async function sweepReactions({
       const { reactions, read } = await forge.listFindingReactions({ project: repo.fullPath, number }, fingerprints);
       const counts = await countAllowed(reactions, (reactor) => {
         const key = `${repositoryId}|${reactor.login.toLowerCase()}`;
-        if (!canWrite.has(key)) canWrite.set(key, forge.reactorCanWrite(repo.fullPath, reactor));
+        if (!canWrite.has(key)) {
+          canWrite.set(
+            key,
+            forge.reactorCanWrite(repo.fullPath, reactor).catch((err: unknown) => {
+              canWrite.delete(key);
+              throw err;
+            }),
+          );
+        }
         return canWrite.get(key)!;
       }, (login) => forge.isSelfLogin(login));
       result.checked++;
@@ -153,24 +163,6 @@ export async function countAllowed(
   return out;
 }
 
-// Findings rows are locked in id order before any is written, here and in
-// worker/ruleSuggestions.ts, which locks evidence the same way: two
-// transactions touching the same change cannot then wait on each other.
-async function lockChange(tx: Prisma.TransactionClient, repositoryId: string, number: number, fingerprints?: string[]): Promise<string[]> {
-  const rows = fingerprints
-    ? await tx.$queryRaw<{ id: string }[]>`
-        SELECT id FROM findings
-        WHERE repository_id = ${repositoryId}::uuid AND number = ${number} AND fingerprint = ANY(${fingerprints}::text[])
-        ORDER BY id FOR NO KEY UPDATE
-      `
-    : await tx.$queryRaw<{ id: string }[]>`
-        SELECT id FROM findings
-        WHERE repository_id = ${repositoryId}::uuid AND number = ${number}
-        ORDER BY id FOR NO KEY UPDATE
-      `;
-  return rows.map((row) => row.id);
-}
-
 // Stamps every finding of the change, read or not.
 async function touch(
   repositoryId: string,
@@ -178,7 +170,7 @@ async function touch(
   data: { reactionsReadAt?: Date; reactionsTriedAt: Date },
 ): Promise<void> {
   await prisma.$transaction(async (tx) => {
-    const ids = await lockChange(tx, repositoryId, number);
+    const ids = await lockChangeFindings(tx, repositoryId, number);
     if (ids.length) await tx.finding.updateMany({ where: { id: { in: ids } }, data });
   });
 }
@@ -197,7 +189,7 @@ async function store(
   now: Date,
 ): Promise<number> {
   return prisma.$transaction(async (tx) => {
-    const ids = await lockChange(tx, repositoryId, number, [...fingerprints]);
+    const ids = await lockChangeFindings(tx, repositoryId, number, [...fingerprints]);
     if (!ids.length) return 0;
     const before = await tx.finding.findMany({
       where: { id: { in: ids } },

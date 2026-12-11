@@ -420,7 +420,7 @@ export async function suggestForWorkspace(workspaceId: string, token: string, no
       : [];
     const endorsedIds = suggestions.flatMap((s) => s.evidence.filter((item) => item.kind === "endorsement").map((item) => item.id));
     // Dismissals and endorsements are locked in one statement, in id order,
-    // as the reaction sweep locks a change's findings (worker/reactionSweep.ts):
+    // as every bulk writer of findings locks them (lib/findingLocks.ts):
     // two passes would each be ordered but not the whole, and could deadlock
     // with it. An endorsement stands while its upvote does and it was not
     // dismissed since the evidence was read.

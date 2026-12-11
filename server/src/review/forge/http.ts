@@ -116,6 +116,18 @@ export class ForgeHttp {
     maxPages = 30,
     pick: (body: unknown) => T[] = (body) => body as T[],
   ): Promise<T[]> {
+    return (await this.paginateUpTo(path, nextUrl, maxPages, pick)).items;
+  }
+
+  // As paginate, also saying whether the list ran out (`complete`) or stopped
+  // at `maxPages` with more left: a caller that draws conclusions from what is
+  // absent must not draw them from a cut-off list.
+  async paginateUpTo<T>(
+    path: string,
+    nextUrl: (res: Response, current: string) => string | null,
+    maxPages = 30,
+    pick: (body: unknown) => T[] = (body) => body as T[],
+  ): Promise<{ items: T[]; complete: boolean }> {
     const items: T[] = [];
     let url: string | null = path;
     for (let page = 0; url && page < maxPages; page++) {
@@ -123,7 +135,7 @@ export class ForgeHttp {
       items.push(...pick(await res.json()));
       url = nextUrl(res, url);
     }
-    return items;
+    return { items, complete: url === null };
   }
 }
 

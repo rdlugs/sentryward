@@ -336,7 +336,8 @@ export interface FindingReactions {
 // What one read learned. `read` names the fingerprints the forge answered for:
 // their counts are replaced, and one absent from `reactions` has none left
 // (including when no comment carries its marker any more). A fingerprint
-// outside `read` was not asked about and keeps its counts.
+// outside `read` was not asked about, or its comment lay past a list the
+// forge's page cap cut off, and keeps its counts.
 export interface FindingReactionsRead {
   reactions: FindingReactions[];
   read: Set<string>;
