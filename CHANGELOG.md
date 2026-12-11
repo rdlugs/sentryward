@@ -44,6 +44,10 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 - The privacy forms (workspace and instance settings) no longer discard
   unsaved edits when the policy changes elsewhere and the page refetches
   (#348): the edits are kept, with a notice and a **Load latest** button.
+- Allowed-host patterns for LLM privacy settings now reject ports outside
+  1-65535, labels starting or ending with `-`, and a wildcard directly over a
+  bare TLD (e.g. `*.com`), closing gaps that let an allow-list entry match
+  nothing or far more than intended (#353).
 
 ## [0.6.0] - 2026-12-10
 

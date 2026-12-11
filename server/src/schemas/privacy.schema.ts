@@ -3,9 +3,15 @@ import { pageSchema } from "./pagination.ts";
 import { PROVIDERS } from "../review/llm/providers.ts";
 import { normalizeHostPattern } from "../services/privacyPolicy.ts";
 
-// A hostname, optionally `*.`-prefixed for any host below it, or a bracketed
-// IPv6 literal, with an optional port. No scheme or path survives normalizing.
-const HOST_PATTERN = /^(?:(?:\*\.)?(?:[a-z0-9-]+\.)*[a-z0-9-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?$/;
+// A hostname, optionally `*.`-prefixed for any host below it (requiring at
+// least two labels after the wildcard, so it cannot cover a whole TLD), or a
+// bracketed IPv6 literal, with an optional port in the valid 1-65535 range.
+// No scheme or path survives normalizing.
+const LABEL = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?";
+const PORT = "(?:6553[0-5]|655[0-2]\\d|65[0-4]\\d{2}|6[0-4]\\d{3}|[1-5]\\d{4}|[1-9]\\d{0,3})";
+const HOST_PATTERN = new RegExp(
+  `^(?:\\*\\.(?:${LABEL}\\.)+${LABEL}|(?:${LABEL}\\.)*${LABEL}|\\[[0-9a-f:.]+\\])(?::${PORT})?$`,
+);
 
 const hostPatternSchema = z
   .string()
