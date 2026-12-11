@@ -3,7 +3,7 @@
 //
 //   npm run eval -- --model anthropic/claude-sonnet-5-5 [--case a,b] [--out file]
 //                   [--thinking off|low|medium|high] [--context static|agentic] [--deep] [--deep-passes grouped|separate]
-//                   [--compare]
+//                   [--tests] [--compare]
 //
 // --compare reviews every case twice, once with thinking off and static
 // context and once with the settings given (thinking defaults to medium), and
@@ -14,7 +14,9 @@
 // keeps deep review on in both runs and compares the other pass mode
 // (baseline) with the one given (candidate), so --deep-passes grouped measures
 // grouping against separate passes; --deep-passes alone, without --compare,
-// sets how a deep run shares its passes.
+// sets how a deep run shares its passes. With --tests, --compare compares
+// test pairing (review.tests) off and on instead, both with the thinking and
+// context given; --tests alone turns it on for a single run.
 //
 // See README "Review quality evals" for the options and how to add a case.
 import { execFileSync } from "node:child_process";
@@ -52,6 +54,7 @@ const { values: args } = parseArgs({
     compare: { type: "boolean", default: false },
     deep: { type: "boolean", default: false },
     "deep-passes": { type: "string" },
+    tests: { type: "boolean", default: false },
   },
 });
 
@@ -153,6 +156,11 @@ async function main() {
   if (deepPasses && args.compare && !args.deep) {
     throw new Error("--deep-passes with --compare needs --deep (it compares grouped against separate deep review)");
   }
+  // One comparison per run: deep review and test pairing would each change
+  // what the other measures.
+  if (args.tests && args.compare && args.deep) {
+    throw new Error("--compare compares either --deep or --tests, not both");
+  }
   const baseUrls: ProviderBaseUrls = args["base-url"] ? { [providerOf(model)]: args["base-url"] } : {};
   const missing = missingKeys([model], keys, undefined, baseUrls);
   if (missing.length > 0) {
@@ -171,10 +179,16 @@ async function main() {
     context?: EvalOptions["context"];
     deep?: boolean;
     deepPasses?: EvalOptions["deepPasses"];
+    tests?: boolean;
   };
   const given = { ...(thinking ? { thinking } : {}), ...(context ? { context } : {}) };
   const settings: Setting[] =
-    args.compare && args.deep && deepPasses
+    args.compare && args.tests
+      ? [
+          { label: "baseline", ...given, tests: false },
+          { label: "candidate", ...given, tests: true },
+        ]
+      : args.compare && args.deep && deepPasses
       ? [
           { label: "baseline", ...given, deep: true, deepPasses: deepPasses === "grouped" ? "separate" : "grouped" },
           { label: "candidate", ...given, deep: true, deepPasses },
@@ -189,7 +203,15 @@ async function main() {
             { label: "baseline", thinking: "off", context: "static" },
             { label: "candidate", thinking: thinking ?? "medium", context: context ?? "static" },
           ]
-        : [{ label: "run", ...given, ...(args.deep ? { deep: true } : {}), ...(deepPasses ? { deepPasses } : {}) }];
+        : [
+            {
+              label: "run",
+              ...given,
+              ...(args.deep ? { deep: true } : {}),
+              ...(deepPasses ? { deepPasses } : {}),
+              ...(args.tests ? { tests: true } : {}),
+            },
+          ];
 
   const startedAt = new Date();
   const runs: (EvalRun & Setting)[] = [];
@@ -199,6 +221,7 @@ async function main() {
       setting.context && `${setting.context} context`,
       setting.deep !== undefined && (setting.deep ? "deep review" : "no deep review"),
       setting.deepPasses && `${setting.deepPasses} specialist passes`,
+      setting.tests !== undefined && (setting.tests ? "test pairing" : "no test pairing"),
     ]
       .filter(Boolean)
       .join(", ");
@@ -218,6 +241,7 @@ async function main() {
         ...(setting.context ? { context: setting.context } : {}),
         ...(setting.deep !== undefined ? { deep: setting.deep } : {}),
         ...(setting.deepPasses ? { deepPasses: setting.deepPasses } : {}),
+        ...(setting.tests !== undefined ? { tests: setting.tests } : {}),
       },
     );
     printRun(run);

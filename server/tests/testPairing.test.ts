@@ -14,10 +14,13 @@ import { TEST_PATH } from "../src/review/context/chunk.ts";
 import { fillContext } from "../src/review/context/gather.ts";
 import type { ContextSource, DirListing } from "../src/review/context/gather.ts";
 import {
+  pairLevel,
   pairTests,
   rankTests,
+  sourceNames,
   sourceStem,
   testBlock,
+  testNames,
   testStem,
   untestedFacts,
 } from "../src/review/context/tests.ts";
@@ -47,8 +50,9 @@ const changed = (path: string, patch = PARSE_PATCH, changeType: ChangedFile["cha
   toChangedFile({ path, changeType, patch });
 
 // A repository as a list of file paths, listed the way the forge does:
-// directories end in "/".
-function repo(paths: string[], options: { fail?: string[] } = {}) {
+// directories end in "/". A truncated directory lists only its first entry,
+// as a forge does past its page limit.
+function repo(paths: string[], options: { fail?: string[]; truncated?: string[] } = {}) {
   const listed: string[] = [];
   const listDir = async (dir: string): Promise<DirListing | null> => {
     listed.push(dir);
@@ -61,7 +65,9 @@ function repo(paths: string[], options: { fail?: string[] } = {}) {
       const slash = rest.indexOf("/");
       entries.add(slash === -1 ? rest : `${rest.slice(0, slash)}/`);
     }
-    return entries.size ? { entries: [...entries], truncated: false } : null;
+    if (!entries.size) return null;
+    if (options.truncated?.includes(dir)) return { entries: [...entries].slice(0, 1), truncated: true };
+    return { entries: [...entries], truncated: false };
   };
   return { listDir, listed };
 }
@@ -131,6 +137,25 @@ describe("testStem and sourceStem", () => {
   it("is undefined for a file that is not a test", () => {
     expect(testStem("src/money.ts")).toBeUndefined();
     expect(testStem("tests/fixtures/data.json")).toBeUndefined();
+  });
+
+  it("keep the whole name before the extension as well as the first part", () => {
+    expect(sourceNames("src/user.service.ts")).toEqual({ full: "user.service", base: "user" });
+    expect(testNames("src/user.controller.spec.ts")).toEqual({ full: "user.controller", base: "user" });
+    expect(testNames("pkg/money_test.go")).toEqual({ full: "money", base: "money" });
+    expect(testNames("src/auth/__tests__/index.test.ts")).toEqual({ full: "auth", base: "auth" });
+  });
+});
+
+describe("pairLevel", () => {
+  const level = (source: string, test: string) => pairLevel(sourceNames(source)!, testNames(test)!);
+
+  it("prefers the whole name, accepts a shared base when one side has nothing after it", () => {
+    expect(level("src/user.service.ts", "src/user.service.spec.ts")).toBe(2);
+    expect(level("src/money.ts", "src/money.test.ts")).toBe(2);
+    expect(level("src/money.ts", "src/money.integration.test.ts")).toBe(1);
+    expect(level("src/user.service.ts", "src/user.spec.ts")).toBe(1);
+    expect(level("src/user.service.ts", "src/user.controller.spec.ts")).toBe(0);
   });
 });
 
@@ -236,6 +261,59 @@ describe("pairTests", () => {
       maxListings: 1,
     });
     expect(missing.noTests).toEqual([]);
+  });
+
+  it("never pairs files named for different things after the same first part", async () => {
+    const { listDir } = repo(["src/user.service.ts", "src/user.controller.ts", "src/user.controller.spec.ts"]);
+    const files = [changed("src/user.service.ts")];
+
+    const paired = await pairTests({ files, changed: files, listDir, call });
+
+    expect(paired.pairs.has("src/user.service.ts")).toBe(false);
+    expect(paired.noTests).toEqual(["src/user.service.ts"]);
+  });
+
+  it("keeps the whole-name match over a looser one", async () => {
+    const { listDir } = repo(["src/user.service.ts", "src/user.spec.ts", "src/user.service.spec.ts"]);
+    const files = [changed("src/user.service.ts")];
+
+    const paired = await pairTests({ files, changed: files, listDir, call });
+
+    expect(paired.pairs.get("src/user.service.ts")?.tests).toEqual(["src/user.service.spec.ts"]);
+  });
+
+  it("does not count another file's changed test as a test change", async () => {
+    const { listDir, listed } = repo(["src/user.service.ts", "src/user.controller.spec.ts"]);
+    const files = [changed("src/user.service.ts"), changed("src/user.controller.spec.ts")];
+
+    const paired = await pairTests({ files, changed: files, listDir, call });
+
+    expect(paired.pairs.has("src/user.service.ts")).toBe(false);
+    expect(paired.noTests).toEqual(["src/user.service.ts"]);
+    expect(listed).toContain("src");
+  });
+
+  it("never reports a file as having no test when a listing was cut off", async () => {
+    const { listDir } = repo(["src/a.ts", "src/money.ts", "src/money.test.ts"], { truncated: ["src"] });
+    const files = [changed("src/money.ts")];
+
+    const paired = await pairTests({ files, changed: files, listDir, call });
+
+    expect(paired.pairs.has("src/money.ts")).toBe(false);
+    expect(paired.noTests).toEqual([]);
+    expect(paired.warnings).toEqual([
+      "Some directories were listed only in part for test pairing, so some changed files may be shown without their tests",
+    ]);
+
+    // A test that made it into the partial listing is still paired.
+    const kept = await pairTests({
+      files,
+      changed: files,
+      listDir: repo(["src/money.test.ts", "src/money.ts", "src/z.ts"], { truncated: ["src"] }).listDir,
+      call,
+    });
+    expect(kept.pairs.get("src/money.ts")?.tests).toEqual(["src/money.test.ts"]);
+    expect(kept.untested).toEqual([{ path: "src/money.ts", tests: ["src/money.test.ts"] }]);
   });
 
   it("warns when a listing fails and carries on", async () => {

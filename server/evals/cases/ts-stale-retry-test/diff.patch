@@ -1,0 +1,25 @@
+diff --git a/src/retry.ts b/src/retry.ts
+index b25e416..12de1ad 100644
+--- a/src/retry.ts
++++ b/src/retry.ts
+@@ -1,13 +1,17 @@
+ export interface RetryOptions {
+   attempts: number;
+   baseDelayMs: number;
++  // Up to this many milliseconds added to each delay, so clients that failed
++  // together do not all retry at the same moment.
++  jitterMs?: number;
+ }
+ 
+ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+ 
+-// Delay before the given retry (1 for the first), doubling each time.
+-export function retryDelay(retry: number, options: RetryOptions): number {
+-  return options.baseDelayMs * 2 ** (retry - 1);
++// Delay before the given retry, doubling each time, plus jitter.
++export function retryDelay(retry: number, options: RetryOptions, random: () => number = Math.random): number {
++  const jitter = options.jitterMs ? Math.floor(random() * options.jitterMs) : 0;
++  return options.baseDelayMs * 2 ** retry + jitter;
+ }
+ 
+ export async function withRetry<T>(

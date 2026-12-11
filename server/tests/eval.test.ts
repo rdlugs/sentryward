@@ -260,6 +260,15 @@ describe("evaluate", () => {
     expect(caseConfig(sqlCase, "anthropic/claude-sonnet-5-5").review.deep).toEqual(DEFAULT_CONFIG.review.deep);
   });
 
+  it("turns test pairing on or off for the comparison, keeping its other settings", () => {
+    expect(caseConfig(sqlCase, "anthropic/claude-sonnet-5-5", { tests: true }).review.tests).toEqual({
+      ...DEFAULT_CONFIG.review.tests,
+      enabled: true,
+    });
+    expect(caseConfig(sqlCase, "anthropic/claude-sonnet-5-5", { tests: false }).review.tests.enabled).toBe(false);
+    expect(caseConfig(sqlCase, "anthropic/claude-sonnet-5-5").review.tests).toEqual(DEFAULT_CONFIG.review.tests);
+  });
+
   it("reviews a case and scores what the model reported", async () => {
     const { generate, requests } = fakeModel({
       code_review: {

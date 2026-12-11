@@ -24,6 +24,8 @@ export interface EvalOptions {
   deep?: boolean;
   // How the specialists share passes (review.deep.passes) when deep review runs.
   deepPasses?: (typeof DEEP_PASS_MODES)[number];
+  // Test pairing (review.tests) on or off for every case.
+  tests?: boolean;
 }
 
 // The model calls a run makes: agentic passes need their own.
@@ -71,7 +73,7 @@ export interface EvalRun {
 export function caseConfig(
   evalCase: EvalCase,
   model: string,
-  settings: Pick<EvalOptions, "thinking" | "context" | "deep" | "deepPasses"> = {},
+  settings: Pick<EvalOptions, "thinking" | "context" | "deep" | "deepPasses" | "tests"> = {},
 ): Config {
   return resolveConfig({
     trigger: {
@@ -93,6 +95,9 @@ export function caseConfig(
                 ...(settings.deepPasses ? { passes: settings.deepPasses } : {}),
               },
             }
+          : {}),
+        ...(settings.tests !== undefined
+          ? { tests: { ...evalCase.config.review?.tests, enabled: settings.tests } }
           : {}),
       },
     },

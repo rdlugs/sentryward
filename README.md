@@ -1942,8 +1942,10 @@ review:
   beside the file, or a `tests/`, `test/` or `spec/` folder up to four levels
   above it, including a mirrored tree below it (`src/test/java/...` for
   `src/main/java/...`, `tests/billing/` for `pkg/billing/`). A file named
-  `index`, `main` or `mod` goes by its folder's name. The closest two tests by
-  path are kept. Docs, configuration, type declarations, binaries and deleted
+  `index`, `main` or `mod` goes by its folder's name. A dotted name is matched
+  whole first: `user.service.ts` pairs with `user.service.spec.ts`, or with a
+  plain `user.spec.ts` when there is none, but never with
+  `user.controller.spec.ts`. The closest two tests by path are kept. Docs, configuration, type declarations, binaries and deleted
   files are never paired.
 - **What a pass sees:** for each unchanged paired test, a `CONTEXT` block
   labelled `tests of <file>` with the lines that call what the pass changes,
@@ -1955,7 +1957,10 @@ review:
 - **Changed without test changes:** with `report_untested` on, the walkthrough
   and the summary comment list the source files whose tests did not change,
   and those with no test found by name (phrased that way, since the
-  convention may simply not match). A pure deletion is never listed. The list
+  convention may simply not match). A file whose search was cut short (the
+  listing cap, a failed listing, or a directory too large for the forge to
+  list whole) is never listed as having no test. A pure deletion is never
+  listed. The list
   is a hint for reviewers: it never becomes a finding, never moves the blast
   radius or the verdict, and never holds back an approval.
 - **Agentic passes** also get `find_tests` (see
@@ -3052,7 +3057,8 @@ docker compose exec worker npm run eval -- --model anthropic/claude-sonnet-5-5 -
 | `--context` | the case's setting (`static`) | `static` or `agentic` |
 | `--deep` | the case's setting (off) | turn [deep review](#deep-review) on, and list each specialist's hits, false positives and cost |
 | `--deep-passes` | the config's (`separate`) | `grouped` or `separate` specialist passes for a deep run; with `--compare --deep`, compare the other mode (baseline) against the one given (candidate) instead of deep review off and on |
-| `--compare` | off | review every case twice, with thinking off and static context, then with `--thinking` (default `medium`) and `--context`, and print recall, precision and cost side by side. With `--deep`, compare deep review off and on instead, both with the `--thinking` and `--context` given |
+| `--tests` | the case's setting (off) | turn [test pairing](#test-pairing) (`review.tests`) on |
+| `--compare` | off | review every case twice, with thinking off and static context, then with `--thinking` (default `medium`) and `--context`, and print recall, precision and cost side by side. With `--deep`, compare deep review off and on instead, both with the `--thinking` and `--context` given. With `--tests`, compare test pairing off and on the same way (not together with `--deep`) |
 | `--out` | `server/evals/reports/<time>-<model>.json` | where to write the report |
 
 **How cases are scored.** Each case runs through `runReview` with the default

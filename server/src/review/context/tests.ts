@@ -115,23 +115,75 @@ export function isPairableSource(file: ChangedFile): boolean {
   );
 }
 
-// The name a source file is tested under, normalized.
-export function sourceStem(path: string): string | undefined {
-  return named(baseName(path).split(".")[0]!, dirName(path));
+// What a file is named after, normalized, two ways: the whole name before
+// its extension (x.service for x.service.ts) and the part before the first
+// dot (x). The whole name is matched first, so x.service.ts is never paired
+// with x.controller.spec.ts just because both start with x.
+export interface FileNames {
+  full: string;
+  base: string;
 }
 
-// The name a test file tests, normalized: foo.test.ts, foo.spec.tsx,
-// foo_test.go, test_foo.py, foo_spec.rb, FooTest.java and tests/foo.ts all
-// test "foo". Undefined for a path that is not a test file.
-export function testStem(path: string): string | undefined {
+const withoutExtension = (name: string) => (name.includes(".") ? name.slice(0, name.lastIndexOf(".")) : name);
+
+function fileNames(name: string, dir: string): FileNames | undefined {
+  const full = named(name, dir);
+  const base = named(name.split(".")[0]!, dir);
+  return full && base ? { full, base } : undefined;
+}
+
+// The names a source file is tested under.
+export function sourceNames(path: string): FileNames | undefined {
+  return fileNames(withoutExtension(baseName(path)), dirName(path));
+}
+
+// The names a test file tests: foo.test.ts, foo.spec.tsx, foo_test.go,
+// test_foo.py, foo_spec.rb, FooTest.java and tests/foo.ts all test "foo",
+// and foo.integration.test.ts tests "foo.integration" (base "foo").
+// Undefined for a path that is not a test file.
+export function testNames(path: string): FileNames | undefined {
   if (!TEST_PATH.test(path) || !CODE_FILE.test(path)) return undefined;
-  const name = baseName(path).replace(/\.(?:test|spec)(?=\.[^.]+$)/i, "");
-  const stem = name
-    .split(".")[0]!
+  const name = withoutExtension(baseName(path).replace(/\.(?:test|spec)(?=\.[^.]+$)/i, ""))
     .replace(/^test_/i, "")
     .replace(/_(?:test|spec)$/i, "")
     .replace(/(?<=[a-z0-9])(?:Tests?|Spec)$/, "");
-  return named(stem, dirName(path));
+  return fileNames(name, dirName(path));
+}
+
+// How well a test's names match a source file's: 2 for the same whole name
+// (x.service.ts, x.service.spec.ts), 1 for the same base when one side has
+// nothing after it (x.ts and x.integration.test.ts, x.service.ts and
+// x.spec.ts), 0 when both name something different after the base
+// (x.service.ts and x.controller.spec.ts).
+export function pairLevel(source: FileNames, test: FileNames): 0 | 1 | 2 {
+  if (source.full === test.full) return 2;
+  if (source.base === test.base && (source.full === source.base || test.full === test.base)) return 1;
+  return 0;
+}
+
+// The name a source file is tested under, normalized, before its first dot.
+export function sourceStem(path: string): string | undefined {
+  return sourceNames(path)?.base;
+}
+
+// The name a test file tests, normalized, before its first dot. Undefined
+// for a path that is not a test file.
+export function testStem(path: string): string | undefined {
+  return testNames(path)?.base;
+}
+
+// The best matching paths: the closer level replaces looser ones.
+class Matches {
+  level = 0;
+  readonly paths = new Set<string>();
+  add(level: number, path: string): void {
+    if (!level || level < this.level) return;
+    if (level > this.level) {
+      this.level = level;
+      this.paths.clear();
+    }
+    this.paths.add(path);
+  }
 }
 
 // Directory names a source path and a test path share, test and source roots
@@ -183,15 +235,19 @@ function mirrors(ancestor: string, dir: string): string[][] {
 export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
   const max = input.maxListings ?? MAX_TEST_LISTINGS;
   const sources = input.files.filter(isPairableSource);
-  const changedTests = input.changed.filter((file) => testStem(file.path) !== undefined);
+  const changedTests = input.changed.flatMap((file) => {
+    const names = testNames(file.path);
+    return names ? [{ path: file.path, names }] : [];
+  });
   const changedPaths = new Set(input.changed.map((file) => file.path));
-  const stems = sources.map((file) => sourceStem(file.path));
+  const stems = sources.map((file) => sourceNames(file.path));
 
   const changedFor = sources.map((file, index) => {
-    const stem = stems[index];
-    if (!stem) return [];
-    const matched = changedTests.filter((test) => testStem(test.path) === stem).map((test) => test.path);
-    return rankTests(file.path, matched).slice(0, MAX_TESTS_PER_FILE);
+    const names = stems[index];
+    if (!names) return [];
+    const matched = new Matches();
+    for (const test of changedTests) matched.add(pairLevel(names, test.names), test.path);
+    return rankTests(file.path, [...matched.paths]).slice(0, MAX_TESTS_PER_FILE);
   });
 
   const listings = new Map<string, Promise<DirListing | null>>();
@@ -199,6 +255,7 @@ export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
   // Directories whose listing threw, as opposed to not being a directory.
   const failedDirs = new Set<string>();
   let capped = false;
+  let truncated = false;
   const list = (dir: string): Promise<DirListing | null> => {
     let pending = listings.get(dir);
     if (!pending) {
@@ -222,9 +279,10 @@ export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
     return true;
   };
 
-  const found = sources.map(() => new Set<string>());
-  // Files whose search the cap or a failed listing cut short: never reported
-  // as having no test, since the test may sit where nothing was listed.
+  const found = sources.map(() => new Matches());
+  // Files whose search the cap, a failed listing or a listing cut off at the
+  // forge's page limit cut short: never reported as having no test, since the
+  // test may sit where nothing was listed.
   const incomplete = new Set<number>();
   // A file with a changed test is already paired; the head adds nothing the
   // diff does not show.
@@ -264,6 +322,11 @@ export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
         if (failedDirs.has(visit.dir)) incomplete.add(visit.file);
         continue;
       }
+      // The entries listed still count, but a test may be past the cut.
+      if (listing.truncated) {
+        truncated = true;
+        incomplete.add(visit.file);
+      }
       const source = sources[visit.file]!;
       const stem = stems[visit.file]!;
       const sourceDir = dirName(source.path);
@@ -285,8 +348,10 @@ export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
         }
         const path = join(visit.dir, entry);
         if (path === source.path || changedPaths.has(path)) continue;
-        const own = testStem(path) ?? (visit.testDir && CODE_FILE.test(path) ? named(entry.split(".")[0]!, visit.dir) : undefined);
-        if (own === stem && (visit.testDir || TEST_PATH.test(path))) found[visit.file]!.add(path);
+        const own =
+          testNames(path) ??
+          (visit.testDir && CODE_FILE.test(path) ? fileNames(withoutExtension(entry), visit.dir) : undefined);
+        if (own && (visit.testDir || TEST_PATH.test(path))) found[visit.file]!.add(pairLevel(stem, own), path);
       }
     }
     round = next;
@@ -296,7 +361,7 @@ export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
   const untested: UntestedFile[] = [];
   const noTests: string[] = [];
   for (const [index, source] of sources.entries()) {
-    const tests = rankTests(source.path, [...found[index]!]).slice(0, MAX_TESTS_PER_FILE);
+    const tests = rankTests(source.path, [...found[index]!.paths]).slice(0, MAX_TESTS_PER_FILE);
     const changed = changedFor[index]!;
     if (tests.length || changed.length) pairs.set(source.path, { tests, changed });
     // Only a change that adds lines can need a test: a pure deletion has
@@ -310,6 +375,11 @@ export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
   if (capped) {
     warnings.push(
       `Test pairing stopped after listing ${max} directories, so some changed files may be shown without their tests`,
+    );
+  }
+  if (truncated) {
+    warnings.push(
+      "Some directories were listed only in part for test pairing, so some changed files may be shown without their tests",
     );
   }
   if (failure) warnings.push(`Some directories could not be listed for test pairing: ${failure}`);
