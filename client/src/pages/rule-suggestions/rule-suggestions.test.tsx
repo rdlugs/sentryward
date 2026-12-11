@@ -62,6 +62,30 @@ describe("Rule suggestions page", () => {
     expect(screen.getByText("Move this query out")).toBeInTheDocument()
   })
 
+  it("counts upvoted findings apart from dismissals and shows their titles", async () => {
+    const endorsed: RuleSuggestion = {
+      ...suggestion,
+      evidence: {
+        findingIds: ["f1"],
+        commentIds: ["c1", "c2"],
+        endorsedIds: ["f2", "f3"],
+        changes: 4,
+        excerpts: [
+          ...suggestion.evidence.excerpts,
+          { kind: "endorsement", repository: "github.com/acme/web", number: 7, file: "src/billing/jobs.ts", text: "Unawaited promise" },
+        ],
+      },
+    }
+    mockApi({ ...base, [PENDING]: list([endorsed]) })
+    renderWithProviders(<App />, { route: "/rule-suggestions" })
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Based on 2 comments, 1 dismissed finding and 2 upvoted findings across 4 changes" }),
+    )
+    expect(screen.getByText("Unawaited promise")).toBeInTheDocument()
+    expect(screen.getByText("Upvoted finding")).toBeInTheDocument()
+  })
+
   it("shows a /sentryward remember request as its evidence", async () => {
     const requested: RuleSuggestion = {
       ...suggestion,

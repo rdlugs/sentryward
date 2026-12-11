@@ -43,6 +43,11 @@ export interface FindingRow {
   // Set only while the finding is ignored.
   ignoreReason: IgnoreReason | null
   ignoreNote: string | null
+  // 👍/👎 on the finding's inline comment, as distinct people with write
+  // access; read from the forge now and then, null until the first read.
+  reactionsUp: number
+  reactionsDown: number
+  reactionsReadAt: string | null
   repository: { id: string; provider: Provider; host: string; fullPath: string }
 }
 
@@ -73,6 +78,33 @@ export interface FindingStats {
     // Findings per `.sentryward.yaml` rule; findings without a rule are left out.
     rule: FalsePositiveRow<string>[]
   }
+  acceptance: FindingAcceptance
+}
+
+// How findings first seen in the period were received: accepted (fixed, or
+// more 👍 than 👎) or rejected (dismissed as a false positive, or more 👎).
+// `rate` is accepted over the two together, null while nothing is decided.
+export interface FindingAcceptance {
+  accepted: number
+  rejected: number
+  undecided: number
+  rate: number | null
+  reactions: { up: number; down: number }
+  note: string
+  // Least accepted first; groups with nothing decided are left out.
+  by: {
+    category: AcceptanceRow<FindingCategory | "other">[]
+    model: AcceptanceRow<string | null>[]
+    rule: AcceptanceRow<string>[]
+  }
+}
+
+export interface AcceptanceRow<K> {
+  key: K
+  accepted: number
+  rejected: number
+  decided: number
+  rate: number | null
 }
 
 export interface FalsePositiveRow<K> {

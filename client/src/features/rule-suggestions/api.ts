@@ -8,8 +8,9 @@ import { api } from "@/lib/api"
 export type SuggestionStatus = "pending" | "approved" | "discarded"
 
 export interface SuggestionExcerpt {
-  // "request": the text of a "/sentryward remember" command.
-  kind: "dismissal" | "comment" | "request"
+  // "request": the text of a "/sentryward remember" command. "endorsement": a
+  // finding the team upvoted on its inline comment (its title only).
+  kind: "dismissal" | "comment" | "endorsement" | "request"
   repositoryId?: string
   repository: string
   number: number
@@ -31,6 +32,8 @@ export interface RuleSuggestion {
   evidence: {
     findingIds: string[]
     commentIds: string[]
+    // Upvoted findings; absent on suggestions stored before they were evidence.
+    endorsedIds?: string[]
     changes: number
     // Emptied by retention; the counts above stay.
     excerpts: SuggestionExcerpt[]

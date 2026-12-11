@@ -100,7 +100,7 @@ export async function runNextRuleSuggestions(now = new Date(), deps: RuleSuggest
 // was paid for, and is past what the workspace agreed to keep.
 async function loadEvidence(workspaceId: string, excluded: string[], since: Date): Promise<EvidenceItem[]> {
   const inWorkspace = { connection: { workspaceId } };
-  const [dismissals, comments] = await Promise.all([
+  const [dismissals, comments, endorsed] = await Promise.all([
     prisma.finding.findMany({
       where: {
         repository: inWorkspace,
@@ -139,6 +139,33 @@ async function loadEvidence(workspaceId: string, excluded: string[], since: Date
       orderBy: { createdAt: "desc" },
       take: MAX_ROWS_PER_SOURCE,
     }),
+    // Findings the team upvoted (worker/reactionSweep.ts). Dismissed ones are
+    // left out: an explicit dismissal outranks a reaction. Aged by when the
+    // reactions were last read, the newest sign they still stand. Reactions
+    // are counts with no reactor kept, so excluded reviewers cannot be
+    // filtered out of them; only people with write access are counted.
+    prisma.finding.findMany({
+      where: {
+        repository: inWorkspace,
+        state: { not: "ignored" },
+        reactionsUp: { gt: prisma.finding.fields.reactionsDown },
+        suggestionId: null,
+        reactionsReadAt: { gte: since },
+      },
+      select: {
+        id: true,
+        repositoryId: true,
+        number: true,
+        file: true,
+        category: true,
+        title: true,
+        reactionsUp: true,
+        reactionsReadAt: true,
+        repository: { select: { host: true, fullPath: true } },
+      },
+      orderBy: { reactionsReadAt: "desc" },
+      take: MAX_ROWS_PER_SOURCE,
+    }),
   ]);
   // Comments are dropped at write time too; this covers reviewers excluded since.
   const skip = new Set(excluded.map((login) => login.toLowerCase()));
@@ -175,6 +202,23 @@ async function loadEvidence(workspaceId: string, excluded: string[], since: Date
           at: row.createdAt,
         }),
       ),
+    ...endorsed.map(
+      (row, index): EvidenceItem => ({
+        ref: `e${index + 1}`,
+        kind: "endorsement",
+        id: row.id,
+        repositoryId: row.repositoryId,
+        repository: repoLabel(row.repository),
+        number: row.number,
+        file: row.file,
+        category: row.category,
+        title: row.title,
+        upvotes: row.reactionsUp,
+        text: "",
+        // Filtered on above, so never null here.
+        at: row.reactionsReadAt!,
+      }),
+    ),
   ];
 }
 
@@ -383,7 +427,18 @@ export async function suggestForWorkspace(workspaceId: string, token: string, no
           ORDER BY id FOR NO KEY UPDATE
         `
       : [];
-    const standing = new Set([...lockedComments, ...lockedFindings].map((row) => row.id));
+    // An upvote taken back, or the finding dismissed, since the evidence was read.
+    const endorsedIds = suggestions.flatMap((s) => s.evidence.filter((item) => item.kind === "endorsement").map((item) => item.id));
+    const lockedEndorsed = endorsedIds.length
+      ? await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM findings
+          WHERE id = ANY(${endorsedIds}::uuid[]) AND suggestion_id IS NULL
+            AND state::text <> 'ignored' AND reactions_up > reactions_down
+            AND reactions_read_at >= ${cutoff}
+          ORDER BY id FOR NO KEY UPDATE
+        `
+      : [];
+    const standing = new Set([...lockedComments, ...lockedFindings, ...lockedEndorsed].map((row) => row.id));
     const kept = suggestions.filter((s) => s.evidence.every((item) => standing.has(item.id)));
     for (const suggestion of kept) {
       const created = await tx.ruleSuggestion.create({
@@ -397,7 +452,9 @@ export async function suggestForWorkspace(workspaceId: string, token: string, no
         },
       });
       // Only rows still uncited: each item backs one suggestion at most.
-      const findingIds = suggestion.evidence.filter((item) => item.kind === "dismissal").map((item) => item.id);
+      const findingIds = suggestion.evidence
+        .filter((item) => item.kind === "dismissal" || item.kind === "endorsement")
+        .map((item) => item.id);
       const citedComments = suggestion.evidence.filter((item) => item.kind === "comment").map((item) => item.id);
       await tx.finding.updateMany({ where: { id: { in: findingIds }, suggestionId: null }, data: { suggestionId: created.id } });
       await tx.reviewComment.updateMany({ where: { id: { in: citedComments }, suggestionId: null }, data: { suggestionId: created.id } });

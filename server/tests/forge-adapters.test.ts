@@ -1337,3 +1337,143 @@ describe("GitLabAdapter", () => {
     expect(stub.calls.at(-1)).toMatchObject({ method: "POST" });
   });
 });
+
+describe("listFindingReactions", () => {
+  const FP = "0123456789abcdef";
+  const OTHER = "fedcba9876543210";
+  const marked = (fp: string) => `finding\n<!-- sentryward:fp=${fp} -->`;
+
+  it("reads who reacted on GitHub only for its own root comments with a 👍 or 👎", async () => {
+    const stub = fetchStub([
+      {
+        url: /\/repos\/acme\/web\/pulls\/42\/comments\?per_page=100$/,
+        body: [
+          // Wanted, with reactions: read.
+          { id: 1, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "+1": 2, "-1": 1 } },
+          // Someone else's comment quoting the marker.
+          { id: 2, body: marked(FP), user: { login: "alice" }, reactions: { "+1": 5 } },
+          // A reply in the thread.
+          { id: 3, body: marked(FP), user: { login: "bot[bot]" }, in_reply_to_id: 1, reactions: { "+1": 1 } },
+          // Not asked about.
+          { id: 4, body: marked(OTHER), user: { login: "bot[bot]" }, reactions: { "+1": 1 } },
+        ],
+      },
+      {
+        url: /\/pulls\/comments\/1\/reactions\?per_page=100$/,
+        body: [
+          { content: "+1", user: { login: "alice", type: "User" } },
+          { content: "+1", user: { login: "ci", type: "Bot" } },
+          { content: "-1", user: { login: "bob", type: "User" } },
+          { content: "heart", user: { login: "carol", type: "User" } },
+          { content: "+1", user: null },
+        ],
+      },
+    ]);
+    const gh = new GitHubAdapter({ host: "github.com", token: async () => "tok", fetch: stub.fetch, selfLogin: "bot[bot]" });
+
+    expect(await gh.listFindingReactions({ project: "acme/web", number: 42 }, new Set([FP]))).toEqual([
+      {
+        fingerprint: FP,
+        reactions: [
+          { login: "alice", up: true, bot: false },
+          { login: "ci", up: true, bot: true },
+          { login: "bob", up: false, bot: false },
+        ],
+      },
+    ]);
+    expect(stub.calls).toHaveLength(2);
+  });
+
+  it("skips GitHub comments with no 👍 or 👎 without a call", async () => {
+    const stub = fetchStub([
+      {
+        url: /\/pulls\/42\/comments\?per_page=100$/,
+        body: [{ id: 1, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "+1": 0, "-1": 0 } }],
+      },
+    ]);
+    const gh = new GitHubAdapter({ host: "github.com", token: async () => "tok", fetch: stub.fetch, selfLogin: "bot[bot]" });
+
+    expect(await gh.listFindingReactions({ project: "acme/web", number: 42 }, new Set([FP]))).toEqual([]);
+    expect(stub.calls).toHaveLength(1);
+  });
+
+  it("asks GitHub whether a reactor can push", async () => {
+    const stub = fetchStub([
+      { url: /\/collaborators\/alice\/permission$/, body: { role_name: "write" } },
+      { url: /\/collaborators\/eve\/permission$/, status: 404, body: { message: "Not Found" } },
+    ]);
+    const gh = new GitHubAdapter({ host: "github.com", token: async () => "tok", fetch: stub.fetch });
+
+    expect(await gh.reactorCanWrite("acme/web", { login: "alice", up: true, bot: false })).toBe(true);
+    expect(await gh.reactorCanWrite("acme/web", { login: "eve", up: true, bot: false })).toBe(false);
+  });
+
+  it("reads award emoji on GitLab for its own discussions, asking once per user whether it is a bot", async () => {
+    const note = (id: number, body: string, username: string, system = false) => ({ id, body, system, author: { username } });
+    const stub = fetchStub([
+      {
+        url: /\/merge_requests\/7\/discussions\?per_page=100$/,
+        body: [
+          { id: "d1", notes: [note(11, marked(FP), "bot")] },
+          { id: "d2", notes: [note(12, marked(OTHER), "alice")] },
+          { id: "d3", notes: [note(13, "no marker", "bot")] },
+        ],
+      },
+      {
+        url: /\/merge_requests\/7\/notes\/11\/award_emoji\?per_page=100$/,
+        body: [
+          { name: "thumbsup", user: { id: 1, username: "alice" } },
+          { name: "thumbsdown", user: { id: 2, username: "svc" } },
+          { name: "tada", user: { id: 3, username: "carol" } },
+        ],
+      },
+      { url: /\/users\/1$/, body: { bot: false } },
+      { url: /\/users\/2$/, body: { bot: true } },
+    ]);
+    const gl = new GitLabAdapter({ host: "gitlab.acme.com", token: async () => "glpat", fetch: stub.fetch, selfLogin: "bot" });
+
+    expect(await gl.listFindingReactions({ project: "team/app", number: 7 }, new Set([FP, OTHER]))).toEqual([
+      {
+        fingerprint: FP,
+        reactions: [
+          { login: "alice", userId: 1, up: true, bot: false },
+          { login: "svc", userId: 2, up: false, bot: true },
+        ],
+      },
+    ]);
+    // The tada's author is never looked up.
+    expect(stub.calls.some((call) => /\/users\/3$/.test(call.url))).toBe(false);
+  });
+
+  it("caps GitLab award reads at the newest discussions", async () => {
+    const discussions = Array.from({ length: 60 }, (_, i) => ({
+      id: `d${i}`,
+      notes: [{ id: i + 1, body: marked(i.toString(16).padStart(16, "0")), system: false, author: { username: "bot" } }],
+    }));
+    const stub = fetchStub([
+      { url: /\/merge_requests\/7\/discussions\?per_page=100$/, body: discussions },
+      { url: /\/notes\/\d+\/award_emoji/, body: [] },
+    ]);
+    const gl = new GitLabAdapter({ host: "gitlab.acme.com", token: async () => "glpat", fetch: stub.fetch, selfLogin: "bot" });
+    const wanted = new Set(discussions.map((_, i) => i.toString(16).padStart(16, "0")));
+
+    await gl.listFindingReactions({ project: "team/app", number: 7 }, wanted);
+    const read = stub.calls.filter((call) => /award_emoji/.test(call.url)).map((call) => Number(/notes\/(\d+)\//.exec(call.url)![1]));
+    expect(read).toHaveLength(50);
+    // Newest first: the last discussion listed is read, the first ten are not.
+    expect(read[0]).toBe(60);
+    expect(read).not.toContain(10);
+  });
+
+  it("counts GitLab developers and up as able to push", async () => {
+    const stub = fetchStub([
+      { url: /\/projects\/team%2Fapp\/members\/all\/1$/, body: { access_level: 30 } },
+      { url: /\/projects\/team%2Fapp\/members\/all\/2$/, body: { access_level: 20 } },
+    ]);
+    const gl = new GitLabAdapter({ host: "gitlab.acme.com", token: async () => "glpat", fetch: stub.fetch });
+
+    expect(await gl.reactorCanWrite("team/app", { login: "dev", userId: 1, up: true, bot: false })).toBe(true);
+    expect(await gl.reactorCanWrite("team/app", { login: "rep", userId: 2, up: true, bot: false })).toBe(false);
+    expect(await gl.reactorCanWrite("team/app", { login: "nobody", up: true, bot: false })).toBe(false);
+  });
+});

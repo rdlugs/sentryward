@@ -636,6 +636,15 @@ model Finding {
   threadPending Boolean          @default(false) @map("thread_pending")
   // The rule suggestion that cited this dismissal, so it is cited at most once.
   suggestionId  String?          @map("suggestion_id") @db.Uuid
+  // 👍 and 👎 on the finding's inline comment, as distinct people with write
+  // access (worker/reactionSweep.ts). Counts, not rows: each read replaces
+  // them, so a reaction taken back drops out, and no reactor is kept. Implicit
+  // feedback for the acceptance stats and weak rule-suggestion evidence; it
+  // never changes `state`.
+  reactionsUp     Int            @default(0) @map("reactions_up")
+  reactionsDown   Int            @default(0) @map("reactions_down")
+  // When the forge was last read for them; null until the first read.
+  reactionsReadAt DateTime?      @map("reactions_read_at") @db.Timestamptz
 
   repository Repository      @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
   lastJob    ReviewJob?      @relation(fields: [lastJobId], references: [id], onDelete: SetNull)

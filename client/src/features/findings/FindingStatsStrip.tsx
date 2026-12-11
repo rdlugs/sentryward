@@ -1,4 +1,4 @@
-import { CircleCheck, CircleDot, ThumbsDown, Timer } from "lucide-react"
+import { CircleCheck, CircleDot, ThumbsDown, ThumbsUp, Timer } from "lucide-react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SeverityBadge } from "@/features/reviews/badges"
 import { Stat } from "@/features/reviews/ReviewStatsStrip"
@@ -9,8 +9,9 @@ import { useFindingStats } from "./api"
 
 const detail = "text-xs font-normal text-muted-foreground"
 
-// What is still waiting on someone, whether findings get acted on, and how
-// often they were wrong. Stays out of the way if it cannot load.
+// What is still waiting on someone, whether findings get acted on, how often
+// they were wrong, and how they were received. Stays out of the way if it
+// cannot load.
 export function FindingStatsStrip() {
   const { data, isPending, isError } = useFindingStats()
   if (isError) return null
@@ -19,7 +20,7 @@ export function FindingStatsStrip() {
   const period = `last ${plural(data.days, "day")}`
 
   return (
-    <section aria-label="Finding stats" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <section aria-label="Finding stats" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
       <Stat label="Open findings" icon={CircleDot}>
         {data.open}
         <div className="flex flex-wrap gap-2 pt-1 text-xs font-normal">
@@ -49,6 +50,13 @@ export function FindingStatsStrip() {
         {data.falsePositiveRate === null ? "-" : `${data.falsePositiveRate}%`}
         <span className={`ml-2 ${detail}`}>
           {data.falsePositives} of {data.found}
+        </span>
+      </Stat>
+      {/* Fixes, dismissals and reactions together; see the note on the false-positives tab. */}
+      <Stat label={`Accepted, ${period}`} icon={ThumbsUp}>
+        {data.acceptance.rate === null ? "-" : `${data.acceptance.rate}%`}
+        <span className={`ml-2 ${detail}`}>
+          {data.acceptance.accepted} of {data.acceptance.accepted + data.acceptance.rejected} decided
         </span>
       </Stat>
     </section>

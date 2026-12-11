@@ -34,6 +34,9 @@ const listFields = {
   ignoredAt: true,
   ignoreReason: true,
   ignoreNote: true,
+  reactionsUp: true,
+  reactionsDown: true,
+  reactionsReadAt: true,
   repository: { select: { id: true, provider: true, host: true, fullPath: true } },
 } as const;
 
@@ -76,6 +79,79 @@ function byRate<K>(a: BreakdownRow<K>, b: BreakdownRow<K>) {
 // findings.category is a plain string, so a category the engine no longer
 // emits lands here instead of vanishing from the totals.
 const OTHER_CATEGORY = "other";
+
+type AcceptanceRow<K> = { key: K; accepted: number; rejected: number; decided: number; rate: number | null };
+
+// Least accepted first, so the rows worth acting on lead; undecided last.
+function byAcceptance<K>(a: AcceptanceRow<K>, b: AcceptanceRow<K>) {
+  return (a.rate ?? 101) - (b.rate ?? 101) || b.decided - a.decided;
+}
+
+const ACCEPTANCE_NOTE =
+  "A finding counts as accepted when a later run that read its file stopped reporting it (fixed), or when more people with write access gave its comment a thumbs up than a thumbs down. It counts as rejected when dismissed as a false positive, or when thumbs down outnumber thumbs up. A dismissal or a thumbs down wins over a fix. Findings that drop out for other reasons also read as fixed, so the rate is an upper bound.";
+
+// How findings first seen since `since` were received, from explicit
+// dismissals, the lifecycle and reactions together (see ACCEPTANCE_NOTE for
+// the order). Raw because Prisma cannot group by an expression.
+async function acceptanceStats(workspaceId: string, repoId: string | undefined, since: Date) {
+  const conditions = [Prisma.sql`c.workspace_id = ${workspaceId}::uuid`, Prisma.sql`f.first_seen_at >= ${since}`];
+  if (repoId) conditions.push(Prisma.sql`f.repository_id = ${repoId}::uuid`);
+  const rows = await prisma.$queryRaw<
+    { category: string; model: string | null; ruleId: string | null; outcome: "accepted" | "rejected" | "undecided"; n: number; up: number; down: number }[]
+  >`
+    SELECT f.category, f.model, f.rule_id AS "ruleId",
+      CASE
+        WHEN f.state = 'ignored' AND f.ignore_reason = 'false_positive' THEN 'rejected'
+        WHEN f.reactions_down > f.reactions_up THEN 'rejected'
+        WHEN f.state = 'resolved' AND f.lifecycle = 'fixed' THEN 'accepted'
+        WHEN f.reactions_up > f.reactions_down THEN 'accepted'
+        ELSE 'undecided'
+      END AS outcome,
+      count(*)::int AS n,
+      sum(f.reactions_up)::int AS up,
+      sum(f.reactions_down)::int AS down
+    FROM findings f
+    JOIN repositories r ON r.id = f.repository_id
+    JOIN forge_connections c ON c.id = r.connection_id
+    WHERE ${Prisma.join(conditions, " AND ")}
+    GROUP BY 1, 2, 3, 4
+  `;
+  const sum = (pick: (row: (typeof rows)[number]) => number, outcome?: string) =>
+    rows.filter((row) => !outcome || row.outcome === outcome).reduce((total, row) => total + pick(row), 0);
+  const tally = <K>(keyOf: (row: (typeof rows)[number]) => K): AcceptanceRow<K>[] => {
+    const totals = new Map<K, { accepted: number; rejected: number }>();
+    for (const row of rows) {
+      const key = keyOf(row);
+      const entry = totals.get(key) ?? { accepted: 0, rejected: 0 };
+      if (row.outcome === "accepted") entry.accepted += row.n;
+      if (row.outcome === "rejected") entry.rejected += row.n;
+      totals.set(key, entry);
+    }
+    return [...totals]
+      .map(([key, t]) => {
+        const decided = t.accepted + t.rejected;
+        return { key, ...t, decided, rate: percent(t.accepted, decided) };
+      })
+      .filter((row) => row.decided > 0)
+      .sort(byAcceptance);
+  };
+  const accepted = sum((row) => row.n, "accepted");
+  const rejected = sum((row) => row.n, "rejected");
+  return {
+    accepted,
+    rejected,
+    undecided: sum((row) => row.n, "undecided"),
+    rate: percent(accepted, accepted + rejected),
+    reactions: { up: sum((row) => row.up), down: sum((row) => row.down) },
+    note: ACCEPTANCE_NOTE,
+    by: {
+      category: tally((row) => (CATEGORIES.includes(row.category as Category) ? row.category : OTHER_CATEGORY)),
+      model: tally((row) => row.model),
+      // Rule findings only, as in falsePositivesBy.rule.
+      rule: tally((row) => row.ruleId).filter((row) => row.key !== null),
+    },
+  };
+}
 
 // "#12" (GitHub) and "!12" (GitLab) are how people write change numbers.
 const NUMBER_QUERY = /^[#!]?(\d{1,9})$/;
@@ -156,6 +232,7 @@ export async function getFindingStats(req: Request, res: Response) {
       _count: { _all: true },
     }),
   ]);
+  const acceptance = await acceptanceStats(req.workspaceId!, repoId, since);
   const count = (row: { _count?: unknown }) => (row._count as { _all: number })._all;
   const isFalsePositive = (row: (typeof byKind)[number]) => row.state === "ignored" && row.ignoreReason === "false_positive";
   const openBySeverity = Object.fromEntries(SEVERITIES.map((s) => [s, 0])) as Record<(typeof SEVERITIES)[number], number>;
@@ -204,6 +281,7 @@ export async function getFindingStats(req: Request, res: Response) {
         .filter((row) => row.key !== null)
         .sort(byRate),
     },
+    acceptance,
   });
 }
 

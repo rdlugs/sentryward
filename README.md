@@ -845,6 +845,17 @@ finding:
   briefly, from the finding and the code around it at the change's head, using
   the review model. The reply is treated as untrusted data, never as
   instructions.
+- **React to it:** a 👍 or 👎 on the inline comment is quieter feedback. The
+  worker reads reactions once a change has gone an hour without a review, again
+  daily while it stays open, and once more after it is closed or merged (up to
+  14 days later). Only people who can push are counted, each once per
+  direction; bots and Sentryward itself are left out. A reaction never changes
+  the finding's state: the counts show on the finding's details, feed the
+  **How findings were received** card on the Findings page's false-positives
+  tab, and a finding with more 👍 than 👎 can back a [rule
+  suggestion](#rule-suggestions). GitLab is read for at most the 50 newest
+  threads per change (one call each); GitHub only asks who reacted on comments
+  that have a 👍 or 👎.
 
 Rules and limits:
 
@@ -2226,8 +2237,10 @@ admins turn it on under **Workspace → Rule suggestions**; it is off by default
 
 - **What it reads:** comments people with push access leave on changed lines
   (GitHub review comments, GitLab diff notes, received through the webhooks
-  Sentryward already uses), and findings dismissed as a false positive or
-  intentional, with their notes. Comments from bots, `/sentryward` commands
+  Sentryward already uses), findings dismissed as a false positive or
+  intentional, with their notes, and findings whose inline comment has more 👍
+  than 👎 from people with push access (see [reacting to
+  findings](#replying-to-findings)), by title only. Comments from bots, `/sentryward` commands
   (see [`/sentryward remember`](#sentryward-remember) for asking directly),
   replies in Sentryward's own threads, very short remarks and reviewers on the
   **Reviewers not to learn from** list are not kept. Comments are stored only
@@ -2381,7 +2394,8 @@ that limit both.
   stored, only what the model said about them.
 - **Findings** (`findings`): one row per finding per change, with its title,
   file and line, severity, model, the change's title and author, and its state,
-  including ignore reasons and notes.
+  including ignore reasons and notes, plus how many people gave its inline
+  comment a 👍 or 👎 (counts only; who reacted is not kept).
 - **Backlog** (`backlog_items`, `change_states`): findings that shipped
   unaddressed, with the same fields as a finding row plus where they merged
   and how they were resolved or why they were dismissed, and whether each
@@ -2709,7 +2723,7 @@ rate limited (20 requests per 15 minutes per IP).
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/api/findings/stats?repoId=&days=` | Open findings by severity, resolution rate, median time to resolve (invalidated findings count as neither) and the false-positive rate over the last `days` (1-365, default 30) (see below) |
+| GET    | `/api/findings/stats?repoId=&days=` | Open findings by severity, resolution rate, median time to resolve (invalidated findings count as neither), the false-positive rate and the acceptance rate over the last `days` (1-365, default 30) (see below) |
 | GET    | `/api/findings/calibration?repoId=&days=&groupBy=` | How the confidence models self-report has matched outcomes over the last `days` (see below) |
 
 - `GET /api/findings/stats`: `falsePositivesBy` breaks the false-positive rate
@@ -2717,6 +2731,16 @@ rate limited (20 requests per 15 minutes per IP).
   `model` (the model whose review pass raised each finding, `null` for tool and
   rule findings and rows with no recorded model), each row
   `{ key, found, falsePositives, rate }`.
+- `GET /api/findings/stats`: `acceptance` is
+  `{ accepted, rejected, undecided, rate, reactions: { up, down }, note, by }`.
+  Each finding first seen in the period is rejected when dismissed as a false
+  positive or when 👎 outnumber 👍, otherwise accepted when fixed (a later run
+  that read its file stopped reporting it) or when 👍 outnumber 👎, otherwise
+  undecided. `rate` is accepted over accepted plus rejected. `by` groups the
+  same by `category`, `model` and `rule` (rule findings only), each row
+  `{ key, accepted, rejected, decided, rate }`, least accepted first, leaving
+  out groups with nothing decided. Findings that drop out for other reasons
+  also read as fixed, so the rate is an upper bound.
 - `GET /api/findings/calibration`: findings are bucketed by reported confidence
   in tenths, each bucket
   `{ min, max, found, confirmed, falsePositives, decided, confirmedRate, falsePositiveRate }`

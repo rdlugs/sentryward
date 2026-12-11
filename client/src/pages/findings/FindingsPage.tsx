@@ -7,6 +7,11 @@ import { selectedLabel } from "@/lib/filters"
 import { useRepos } from "@/features/forge/api"
 import type { FindingQuery } from "@/features/findings/api"
 import { FindingDetailsSheet } from "@/features/findings/FindingDetailsSheet"
+import {
+  ACCEPTANCE_MODEL_PAGINATION,
+  ACCEPTANCE_RULE_PAGINATION,
+  AcceptanceBreakdown,
+} from "@/features/findings/AcceptanceBreakdown"
 import { CALIB_PAGINATION, ConfidenceCalibration } from "@/features/findings/ConfidenceCalibration"
 import { FalsePositiveBreakdown, MODEL_PAGINATION, RULE_PAGINATION } from "@/features/findings/FalsePositiveBreakdown"
 import { FindingList } from "@/features/findings/FindingList"
@@ -19,8 +24,15 @@ const TABS: readonly string[] = ["findings", "false-positives"] satisfies Tab[]
 
 const FALSE_POSITIVES: Partial<FindingQuery> = { state: "ignored", ignoreReason: "false_positive" }
 // The paginated tables the false-positive tab's repository filter also scopes:
-// the breakdown's Model and Rule tables and the confidence calibration.
-const REPO_SCOPED_PAGINATION = [MODEL_PAGINATION, RULE_PAGINATION, CALIB_PAGINATION]
+// the breakdown's Model and Rule tables, the acceptance tables and the
+// confidence calibration.
+const REPO_SCOPED_PAGINATION = [
+  MODEL_PAGINATION,
+  RULE_PAGINATION,
+  ACCEPTANCE_MODEL_PAGINATION,
+  ACCEPTANCE_RULE_PAGINATION,
+  CALIB_PAGINATION,
+]
 
 export function FindingsPage() {
   // ?tab= keeps the open tab linkable, e.g. /findings?tab=false-positives.
@@ -101,6 +113,10 @@ export function FindingsPage() {
             onOpen={setOpened}
           />
           <FalsePositiveBreakdown
+            repoId={falsePositives.params.repoId}
+            repoName={selectedLabel(falsePositives.values.repo, repoOptions)}
+          />
+          <AcceptanceBreakdown
             repoId={falsePositives.params.repoId}
             repoName={selectedLabel(falsePositives.values.repo, repoOptions)}
           />

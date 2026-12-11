@@ -28,6 +28,9 @@ const finding: FindingRow = {
   ignoredAt: null,
   ignoreReason: null,
   ignoreNote: null,
+  reactionsUp: 0,
+  reactionsDown: 0,
+  reactionsReadAt: null,
   repository: { id: "repo-1", provider: "github", host: "github.com", fullPath: "acme/web" },
 }
 
@@ -54,6 +57,16 @@ const stats: FindingStats = {
     ],
     model: [{ key: "anthropic/claude-sonnet-5-5", found: 9, falsePositives: 1, rate: 11 }],
     rule: [],
+  },
+  // Nothing decided: the acceptance card stays hidden unless a test sets it.
+  acceptance: {
+    accepted: 0,
+    rejected: 0,
+    undecided: 9,
+    rate: null,
+    reactions: { up: 0, down: 0 },
+    note: "",
+    by: { category: [], model: [], rule: [] },
   },
 }
 
@@ -179,6 +192,58 @@ describe("Findings page", () => {
     const byRule = screen.getByRole("table", { name: "False positives by rule" })
     expect(within(within(byRule).getByText("no-db-in-controllers").closest("tr")!).getByText("50%")).toBeInTheDocument()
     expect(within(byRule).queryByRole("link")).toBeNull()
+  })
+
+  it("shows how findings were received, from fixes, dismissals and reactions", async () => {
+    mockApi({
+      "GET /api/findings/stats": {
+        ...stats,
+        acceptance: {
+          accepted: 12,
+          rejected: 4,
+          undecided: 3,
+          rate: 75,
+          reactions: { up: 9, down: 5 },
+          note: "Reactions from people with write access.",
+          by: {
+            category: [
+              { key: "style", accepted: 1, rejected: 3, decided: 4, rate: 25 },
+              { key: "bug", accepted: 11, rejected: 1, decided: 12, rate: 92 },
+            ],
+            model: [{ key: "anthropic/claude-sonnet-5-5", accepted: 12, rejected: 4, decided: 16, rate: 75 }],
+            rule: [],
+          },
+        },
+      },
+      "GET /api/findings?page=1&limit=10": page([finding]),
+      [`${FP}&page=1&limit=10`]: page([]),
+    })
+    renderWithProviders(<App />, { route: "/findings?tab=false-positives" })
+
+    const cards = await screen.findByRole("region", { name: "Finding stats" })
+    expect(within(cards).getByText("75%")).toBeInTheDocument()
+    expect(within(cards).getByText("12 of 16 decided")).toBeInTheDocument()
+
+    const card = await screen.findByRole("region", { name: "Acceptance breakdown" })
+    expect(within(card).getByText(/12 accepted, 4 rejected, 3 undecided/)).toBeInTheDocument()
+    expect(within(card).getByText("Reactions from people with write access.")).toBeInTheDocument()
+    const categories = within(card).getByRole("table", { name: "Acceptance by category" })
+    expect(within(categories).getByText("Bug").closest("tr")).toHaveTextContent("Bug11192%")
+    // The style row has too few decided findings to show.
+    expect(within(categories).queryByText("Style")).toBeNull()
+    expect(within(card).getByText("1 row with fewer than 5 decided findings hidden")).toBeInTheDocument()
+    expect(within(card).queryByRole("table", { name: "Acceptance by rule" })).toBeNull()
+  })
+
+  it("shows no acceptance card while nothing is decided", async () => {
+    mockApi({
+      "GET /api/findings/stats": stats,
+      "GET /api/findings?page=1&limit=10": page([finding]),
+      [`${FP}&page=1&limit=10`]: page([]),
+    })
+    renderWithProviders(<App />, { route: "/findings?tab=false-positives" })
+    await screen.findByRole("table", { name: "False positives by category" })
+    expect(screen.queryByRole("region", { name: "Acceptance breakdown" })).toBeNull()
   })
 
   it("shows no rule table without rule findings", async () => {
@@ -995,6 +1060,19 @@ describe("Finding details sheet", () => {
 
     // No note typed, so none is sent.
     await waitFor(() => expect(sent).toEqual({ state: "ignored", reason: "fix_later" }))
+  })
+
+  it("shows the reactions on a finding's comment once there are some", async () => {
+    const reacted: FindingRow = { ...finding, reactionsUp: 3, reactionsDown: 1, reactionsReadAt: new Date().toISOString() }
+    mockApi({
+      "GET /api/findings?page=1&limit=10": page([reacted]),
+      "GET /api/findings/f-1": { ...findingDetail, finding: reacted },
+    })
+    renderWithProviders(<App />, { route: "/findings" })
+
+    await userEvent.click(await screen.findByRole("button", { name: "SQL built from input" }))
+    const sheet = await screen.findByRole("dialog", { name: "SQL built from input" })
+    expect(await within(sheet).findByLabelText("3 up, 1 down")).toBeInTheDocument()
   })
 
   it("shows why an ignored finding was dismissed", async () => {

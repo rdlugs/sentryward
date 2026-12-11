@@ -11,6 +11,7 @@ import { executeRemember } from "./executeRemember.ts";
 import { executeReply } from "./executeReply.ts";
 import { runRetention } from "./retention.ts";
 import { sweepClosedChanges } from "./backlogSweep.ts";
+import { sweepReactions } from "./reactionSweep.ts";
 import { applyPendingMerges } from "../services/backlog.ts";
 import { runBudgetAlertPage, sendAdminEmails } from "./budgetAlerts.ts";
 import { runNextRuleSuggestions } from "./ruleSuggestions.ts";
@@ -33,6 +34,10 @@ let lastPruneAt = 0;
 // Each pass asks the forge about a small batch, so it runs more often than retention.
 const BACKLOG_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
 let lastSweepAt = 0;
+// Reactions on inline comments (reactionSweep.ts); each change is read at most
+// daily while open, so a pass mostly finds nothing due.
+const REACTION_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+let lastReactionSweepAt = 0;
 // Merges recorded by webhooks, reviews and the sweep are applied here, so a
 // merged change reaches the backlog within about this long of its last review.
 const BACKLOG_APPLY_INTERVAL_MS = 30 * 1000;
@@ -204,6 +209,17 @@ async function sweepBacklog(): Promise<void> {
   }
 }
 
+// Reads reactions on Sentryward's inline comments (reactionSweep.ts). Like
+// prune, the time is set first so a failing sweep waits for the next interval.
+async function readReactions(): Promise<void> {
+  if (Date.now() - lastReactionSweepAt < REACTION_SWEEP_INTERVAL_MS) return;
+  lastReactionSweepAt = Date.now();
+  const r = await sweepReactions();
+  if (r.updated || r.failed) {
+    console.log(`[worker] reaction sweep: read ${r.checked} change(s), ${r.updated} finding(s) updated, ${r.failed} failed`);
+  }
+}
+
 // A review may run for up to WORKER_MAX_RUN_MS, longer than a deploy should
 // wait, and a worker killed mid-run leaves its jobs running until stale-lock
 // recovery retries them on a fresh attempt. So in-flight work gets
@@ -296,6 +312,12 @@ async function loop(): Promise<void> {
       await sweepBacklog();
     } catch (err) {
       console.error("[worker] backlog sweep failed", err);
+    }
+    // After the backlog sweep, which records the closes this reads by.
+    try {
+      await readReactions();
+    } catch (err) {
+      console.error("[worker] reaction sweep failed", err);
     }
     try {
       await prune();

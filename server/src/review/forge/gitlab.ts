@@ -19,6 +19,7 @@ import {
   MAX_OPEN_CHANGE_PAGES,
   MAX_CODE_SEARCH_RESULTS,
   MAX_FILE_COMMITS,
+  MAX_REACTION_COMMENTS,
   type BlameRange,
   type CommitInfo,
   type FileCommitsOptions,
@@ -31,7 +32,10 @@ import {
   type CommitState,
   type CommitStatus,
   type ForgeAccount,
+  type FindingReaction,
+  type FindingReactions,
   type ForgeAdapter,
+  type ForgeFeedback,
   type ForgeHooks,
   type ForgePublisher,
   type ForgeThreads,
@@ -311,6 +315,14 @@ interface GlDiscussion {
   notes: GlNote[];
 }
 
+interface GlAwardEmoji {
+  name: string;
+  user: { id: number; username: string } | null;
+}
+
+// Developer, the lowest role that can push.
+const DEVELOPER = 30;
+
 // GitLab has no "error" state; a review that could not finish fails the check.
 const GITLAB_STATE: Record<CommitState, string> = {
   pending: "running",
@@ -319,7 +331,7 @@ const GITLAB_STATE: Record<CommitState, string> = {
   error: "failed",
 };
 
-export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, ForgeThreads {
+export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, ForgeThreads, ForgeFeedback {
   readonly provider = "gitlab" as const;
   readonly host: string;
   private http: ForgeHttp;
@@ -738,7 +750,7 @@ export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
     return { annotations: annotations.slice(0, MAX_TOOL_ANNOTATIONS), warnings };
   }
 
-  private mergeRequest(ref: ForgeRef): string {
+  private mergeRequest(ref: Pick<ForgeRef, "project" | "number">): string {
     return `${this.project(ref.project)}/merge_requests/${ref.number}`;
   }
 
@@ -824,6 +836,47 @@ export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
   async listPostedFingerprints(ref: ForgeRef): Promise<Set<string>> {
     const discussions = await this.http.paginate<GlDiscussion>(`${this.mergeRequest(ref)}/discussions?per_page=100`, nextPage);
     return new Set(discussions.filter((d) => this.isOwn(d)).flatMap((d) => markersIn(d.notes[0]!.body)));
+  }
+
+  // Discussions do not carry award counts, so each wanted thread costs a call:
+  // capped at the newest MAX_REACTION_COMMENTS. Webhooks do not say whether a
+  // user is a bot either; the users API does, asked once per user.
+  async listFindingReactions(ref: Pick<ForgeRef, "project" | "number">, fingerprints: Set<string>): Promise<FindingReactions[]> {
+    const discussions = await this.http.paginate<GlDiscussion>(`${this.mergeRequest(ref)}/discussions?per_page=100`, nextPage);
+    const wanted: { fingerprint: string; noteId: number }[] = [];
+    const seen = new Set<string>();
+    for (const discussion of discussions.filter((d) => this.isOwn(d)).reverse()) {
+      const first = discussion.notes[0]!;
+      const print = markersIn(first.body).find((p) => fingerprints.has(p) && !seen.has(p));
+      if (!print) continue;
+      seen.add(print);
+      wanted.push({ fingerprint: print, noteId: first.id });
+      if (wanted.length >= MAX_REACTION_COMMENTS) break;
+    }
+    const bots = new Map<number, Promise<boolean>>();
+    const isBot = (id: number) => {
+      if (!bots.has(id)) bots.set(id, this.userIsBot(id));
+      return bots.get(id)!;
+    };
+    const out: FindingReactions[] = [];
+    for (const { fingerprint, noteId } of wanted) {
+      const awards = await this.http.paginate<GlAwardEmoji>(
+        `${this.mergeRequest(ref)}/notes/${noteId}/award_emoji?per_page=100`,
+        nextPage,
+      );
+      const kept: FindingReaction[] = [];
+      for (const { name, user } of awards) {
+        if (!user || (name !== "thumbsup" && name !== "thumbsdown")) continue;
+        kept.push({ login: user.username, userId: user.id, up: name === "thumbsup", bot: await isBot(user.id) });
+      }
+      if (kept.length) out.push({ fingerprint, reactions: kept });
+    }
+    return out;
+  }
+
+  async reactorCanWrite(project: string, reactor: FindingReaction): Promise<boolean> {
+    if (reactor.userId === undefined) return false;
+    return (await this.memberAccessLevel(project, reactor.userId)) >= DEVELOPER;
   }
 
   async setThreadsResolved(ref: ForgeRef, fingerprints: string[], resolved: boolean): Promise<ThreadResult> {

@@ -25,7 +25,10 @@ import {
   type ChangeSummary,
   type CommitStatus,
   type ForgeAccount,
+  type FindingReaction,
+  type FindingReactions,
   type ForgeAdapter,
+  type ForgeFeedback,
   type ForgeHooks,
   type ForgePublisher,
   type ForgeThreads,
@@ -232,6 +235,13 @@ interface GhComment {
   user: { login: string } | null;
   // Set on a reply: the root comment of its thread.
   in_reply_to_id?: number;
+  // Counts by content, on every comment the API returns.
+  reactions?: { "+1"?: number; "-1"?: number };
+}
+
+interface GhReaction {
+  content: string;
+  user: { login: string; type?: string } | null;
 }
 
 interface GhReview {
@@ -352,7 +362,7 @@ function heldLabel(pull: GhPull, holdLabels: string[] | undefined): string | und
   return (pull.labels ?? []).map((label) => label.name).find((name) => holdLabels.includes(name));
 }
 
-export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, ForgeThreads {
+export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, ForgeThreads, ForgeFeedback {
   readonly provider = "github" as const;
   readonly host: string;
   private http: ForgeHttp;
@@ -864,6 +874,38 @@ export class GitHubAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
       linkHeaderNext,
     );
     return new Set(comments.filter((c) => this.isSelf(c)).flatMap((c) => markersIn(c.body)));
+  }
+
+  // The comment list carries reaction counts, so only comments with a 👍 or 👎
+  // cost a call to learn who gave them. A thread's root carries the marker;
+  // replies (Sentryward's answers) carry none.
+  async listFindingReactions(ref: Pick<ForgeRef, "project" | "number">, fingerprints: Set<string>): Promise<FindingReactions[]> {
+    const comments = await this.http.paginate<GhComment>(
+      `${repoApiPath(ref.project)}/pulls/${ref.number}/comments?per_page=100`,
+      linkHeaderNext,
+    );
+    const out: FindingReactions[] = [];
+    for (const comment of comments) {
+      if (!this.isSelf(comment) || comment.in_reply_to_id) continue;
+      const print = markersIn(comment.body).find((p) => fingerprints.has(p));
+      if (!print || !(comment.reactions?.["+1"] || comment.reactions?.["-1"])) continue;
+      const reactions = await this.http.paginate<GhReaction>(
+        `${repoApiPath(ref.project)}/pulls/comments/${comment.id}/reactions?per_page=100`,
+        linkHeaderNext,
+      );
+      const kept: FindingReaction[] = [];
+      for (const { content, user } of reactions) {
+        if (user && (content === "+1" || content === "-1")) {
+          kept.push({ login: user.login, up: content === "+1", bot: user.type === "Bot" });
+        }
+      }
+      if (kept.length) out.push({ fingerprint: print, reactions: kept });
+    }
+    return out;
+  }
+
+  reactorCanWrite(project: string, reactor: FindingReaction): Promise<boolean> {
+    return this.canPush(project, reactor.login);
   }
 
   upsertSummaryComment(ref: ForgeRef, body: string, options?: UpsertOptions): Promise<string | null> {

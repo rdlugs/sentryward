@@ -10,6 +10,23 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Reactions as implicit feedback on findings: the worker reads 👍/👎 on
+  Sentryward's inline comments (GitHub reactions, GitLab award emoji) once a
+  change has gone an hour without a review, again daily while it is open, and
+  once more after it closes or merges (within 14 days), counting each person
+  with push access once per direction and leaving out bots and Sentryward
+  itself. Findings gain `reactionsUp`, `reactionsDown` and `reactionsReadAt`
+  (counts only, no reactor kept; additive migration). A reaction never
+  changes a finding's state. `GET /api/findings/stats` gains `acceptance`:
+  accepted (fixed, or more 👍) against rejected (dismissed as a false
+  positive, or more 👎), with a rate and breakdowns by category, model and
+  rule, shown as an **Accepted** stat card and a **How findings were
+  received** card on the Findings page's false-positives tab; a finding's
+  details show its reactions. Findings with more 👍 than 👎 become
+  "upvoted finding" evidence for rule suggestions (grouped apart from
+  dismissals, cited once, `endorsedIds` in the stored evidence). GitLab reads
+  at most the 50 newest threads per change; the forge adapters gain
+  `listFindingReactions` and `reactorCanWrite`.
 - Git history as review context: `review.history` (off by default; **Git
   history** under Scope and context, or `history:` in `.sentryward.yaml` with
   `enabled`, `lookback_days` and `max_commits`) shows each pass a `HISTORY`

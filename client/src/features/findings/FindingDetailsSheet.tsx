@@ -119,6 +119,16 @@ export function FindingDetailsSheet({
                 {finding.state === "ignored" && finding.ignoreReason && (
                   <DetailRow label="Reason">{IGNORE_REASON_LABEL[finding.ignoreReason]}</DetailRow>
                 )}
+                {(finding.reactionsUp > 0 || finding.reactionsDown > 0) && (
+                  <DetailRow label="Reactions">
+                    <span className="tabular-nums" aria-label={`${finding.reactionsUp} up, ${finding.reactionsDown} down`}>
+                      👍 {finding.reactionsUp} · 👎 {finding.reactionsDown}
+                    </span>
+                    {finding.reactionsReadAt && (
+                      <span className="ml-2 text-xs text-muted-foreground">read {timeAgo(finding.reactionsReadAt)}</span>
+                    )}
+                  </DetailRow>
+                )}
                 {finding.state === "ignored" && finding.ignoreNote && (
                   // Typed by a user; plain text, never HTML.
                   <DetailRow label="Note">
