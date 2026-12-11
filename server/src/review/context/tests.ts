@@ -32,7 +32,9 @@ const MAX_SITES_PER_TEST = 6;
 const MAX_TITLE_LINES = 25;
 
 // Directories that hold tests by convention.
-const TEST_DIRS = new Set(["__tests__", "tests", "test", "spec", "specs", "__test__"]);
+// The same directories TEST_PATH treats as tests, so a test found in one is
+// also a test when the change itself touches it.
+const TEST_DIRS = new Set(["__tests__", "tests", "test", "spec"]);
 // Leading source directories a mirrored test tree leaves out: src/main/java/x
 // is tested in src/test/java/x, pkg/x in tests/x.
 const SOURCE_ROOTS = new Set(["src", "lib", "main", "app", "pkg", "source", "sources"]);
@@ -75,6 +77,9 @@ export interface TestPairingInput {
   // Shares the review's forge call limit.
   call: <T>(fn: () => Promise<T>) => Promise<T>;
   maxListings?: number;
+  // Files searched first, so the listing cap falls on the others: an
+  // incremental review's own files, the only ones its passes are shown.
+  prefer?: ReadonlySet<string>;
 }
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -191,11 +196,14 @@ export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
 
   const listings = new Map<string, Promise<DirListing | null>>();
   let failure: string | undefined;
+  // Directories whose listing threw, as opposed to not being a directory.
+  const failedDirs = new Set<string>();
   let capped = false;
   const list = (dir: string): Promise<DirListing | null> => {
     let pending = listings.get(dir);
     if (!pending) {
       pending = input.call(() => input.listDir(dir)).catch((err: unknown) => {
+        failedDirs.add(dir);
         failure ??= err instanceof Error ? err.message : String(err);
         return null;
       });
@@ -215,7 +223,8 @@ export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
   };
 
   const found = sources.map(() => new Set<string>());
-  // Files whose search the cap cut short: never reported as having no test.
+  // Files whose search the cap or a failed listing cut short: never reported
+  // as having no test, since the test may sit where nothing was listed.
   const incomplete = new Set<number>();
   // A file with a changed test is already paired; the head adds nothing the
   // diff does not show.
@@ -223,7 +232,12 @@ export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
 
   // Round one: each file's own directory, then its ancestors, nearest first.
   let round: Visit[] = [];
-  for (const [file, source] of sources.entries()) {
+  // Preferred files first; a stable sort keeps file order otherwise, and
+  // later rounds inherit this order. Results stay in file order.
+  const preferred = (file: number) => Number(!!input.prefer?.has(sources[file]!.path));
+  const order = sources.map((_, file) => file).sort((a, b) => preferred(b) - preferred(a));
+  for (const file of order) {
+    const source = sources[file]!;
     if (!searched[file]) continue;
     const dir = dirName(source.path);
     round.push({ file, dir, testDir: segments(dir).some((part) => TEST_DIRS.has(part.toLowerCase())), rest: [] });
@@ -246,7 +260,10 @@ export async function pairTests(input: TestPairingInput): Promise<PairedTests> {
     const next: Visit[] = [];
     for (const [index, visit] of visits.entries()) {
       const listing = listed[index];
-      if (!listing) continue;
+      if (!listing) {
+        if (failedDirs.has(visit.dir)) incomplete.add(visit.file);
+        continue;
+      }
       const source = sources[visit.file]!;
       const stem = stems[visit.file]!;
       const sourceDir = dirName(source.path);

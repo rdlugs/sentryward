@@ -29,9 +29,11 @@ export interface ChunkPlan {
 
 // Test directories and the usual test file names: foo.test.ts, foo.spec.tsx,
 // foo_test.go, test_foo.py, foo_test.py, foo_spec.rb, FooTest.java. The
-// class-name forms are case-sensitive, so latest.java is not a test.
+// class-name forms are case-sensitive, so latest.java is not a test, and
+// leave out FooSpec: PodSpec.java or OpenApiSpec.cs are production types, and
+// Kotest or Spock specs live under src/test/, which the folder form matches.
 export const TEST_PATH =
-  /(?:^|\/)(?:__tests__|[Tt]ests?|[Ss]pec)\/|\.(?:[Tt]est|[Ss]pec)\.[A-Za-z]+$|_(?:test|spec)\.(?:go|py|rb|exs)$|(?:^|\/)test_[^/]+\.py$|[a-z0-9](?:Tests?|Spec)\.(?:java|kts?|scala|cs|swift|groovy)$/;
+  /(?:^|\/)(?:__tests__|[Tt]ests?|[Ss]pec)\/|\.(?:[Tt]est|[Ss]pec)\.[A-Za-z]+$|_(?:test|spec)\.(?:go|py|rb|exs)$|(?:^|\/)test_[^/]+\.py$|[a-z0-9]Tests?\.(?:java|kts?|scala|cs|swift|groovy)$/;
 export const SUPPORT_PATH = /\.(md|mdx|txt|rst|ya?ml|json|toml|ini|lock)$|(^|\/)docs?\//i;
 
 // Code that defines behaviour is read first, then the tests that pin it, then

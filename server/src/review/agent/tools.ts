@@ -50,6 +50,12 @@ export const MAX_BLAME_TOOL_LINES = 200;
 // Directory listings one find_tests call may make; listings are cached per
 // sha, so asking again about a neighbour costs little.
 export const MAX_FIND_TESTS_LISTINGS = 10;
+// find_tests calls one pass may make. Each answer is a few tokens, so the
+// token budget alone would let a pass list hundreds of directories; this
+// bounds it at MAX_FIND_TESTS_CALLS x MAX_FIND_TESTS_LISTINGS forge calls.
+export const MAX_FIND_TESTS_CALLS = 5;
+export const FIND_TESTS_SPENT =
+  "No find_tests calls are left in this pass. Use list_dir or read_file on paths you know of, or report.";
 const MAX_COMMIT_TITLE = 120;
 
 export const BUDGET_SPENT = "Tool budget for this pass is spent. Call report_findings now with what you have.";
@@ -322,6 +328,7 @@ export function agentTools(input: AgentToolsInput) {
 
   // Offered only when review.tests is on and the source lists directories.
   function testTools(list: NonNullable<typeof listDir>) {
+    let calls = 0;
     return {
       find_tests: tool({
         description:
@@ -335,6 +342,9 @@ export function agentTools(input: AgentToolsInput) {
           if (!path) return REFUSED_PATH;
           const file = { path, changeType: "modified" as const, isBinary: false, patchUnavailable: false, hunks: [] };
           if (!isPairableSource(file)) return `${path} is not a source file whose tests can be found by name.`;
+          // Counted only once a call would list anything: a refused path is free.
+          if (calls >= MAX_FIND_TESTS_CALLS) return FIND_TESTS_SPENT;
+          calls += 1;
           const paired = await pairTests({
             files: [file],
             changed: [],

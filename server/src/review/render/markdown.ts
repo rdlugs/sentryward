@@ -108,11 +108,11 @@ function inline(text: string): string {
   return codeCell(text.replace(/\\/g, "\\\\"));
 }
 
-// For text inside a code span, where markdown keeps backslashes as written but
-// a table still needs its pipes escaped.
 // Source files with no test found, named in the summary before "and N more".
 const MAX_NO_TEST_PATHS = 10;
 
+// For text inside a code span, where markdown keeps backslashes as written but
+// a table still needs its pipes escaped.
 function codeCell(text: string): string {
   return sanitize(text).replace(/[<>]/g, (c) => (c === "<" ? "&lt;" : "&gt;")).replace(/\|/g, "\\|").replace(/\n+/g, " ");
 }

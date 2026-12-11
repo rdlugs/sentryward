@@ -1670,7 +1670,7 @@ context as a static one, and may call these tools:
 | `search_code` | Searches code; shared by the whole review, since GitHub rate-limits code search |
 | `list_dir` | Lists at most 50 entries, directories marked with `/` and symlinks with `@`, to find a changed file's tests or siblings |
 | `file_history`, `blame_lines` | The newest commits that changed a file (at most 20), and which commit last changed given old-file lines (at most 200 a call), both before the change; offered only when [git history](#git-history) is on |
-| `find_tests` | The test files of a source file at the head, found by name (at most 10 directory listings a call, cached per commit); offered only when [test pairing](#test-pairing) is on |
+| `find_tests` | The test files of a source file at the head, found by name (at most 10 directory listings a call and 5 calls a pass, cached per commit); offered only when [test pairing](#test-pairing) is on |
 | `read_linked_file`, `search_linked_repo`, `list_linked_dir` | The same, in a [linked repository](#linked-repositories); offered only when the review has some |
 | `report_findings` | Reports the pass's findings |
 
@@ -1966,8 +1966,10 @@ review:
   `review.file_context`, and fit into the context budget after direct
   callers. Test files are content the change's author can edit, like any
   other context. A listing that fails, or the listing cap, shows as a
-  warning; the review runs without what it missed. The review page's sidebar
-  says how many test files a pass was shown.
+  warning; the review runs without what it missed, and a file whose search
+  either cut short is never listed as having no test. An incremental review
+  searches its own files first. The review page's sidebar says how many test
+  files a pass was shown.
 
 ### Linked repositories
 

@@ -247,7 +247,15 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   const listDir = config.review.tests.enabled ? deps.context?.listDir?.bind(deps.context) : undefined;
   const testsTask: Promise<PairedTests | undefined> =
     listDir && reviewable.length
-      ? pairTests({ files: reviewable, changed: changeSet.files, listDir, call: limiter(deps.concurrency ?? 3) }).catch(
+      ? pairTests({
+          files: reviewable,
+          changed: changeSet.files,
+          listDir,
+          call: limiter(deps.concurrency ?? 3),
+          // As with history: only this run's files are shown their tests, so
+          // they win the listing cap.
+          ...(increment ? { prefer: increment.paths } : {}),
+        }).catch(
           (err: unknown) => {
             warnings.push(`Test pairing failed, the change was reviewed without it: ${errorMessage(err)}`);
             return undefined;

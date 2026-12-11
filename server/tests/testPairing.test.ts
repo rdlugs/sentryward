@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { agentTools, BUDGET_SPENT, searchBudget } from "../src/review/agent/tools.ts";
+import {
+  agentTools,
+  BUDGET_SPENT,
+  FIND_TESTS_SPENT,
+  MAX_FIND_TESTS_CALLS,
+  searchBudget,
+} from "../src/review/agent/tools.ts";
 import { parseRepoFile } from "../src/review/config/repoFile.ts";
 import { resolveConfig } from "../src/review/config/resolve.ts";
 import type { Config, ConfigOverride } from "../src/review/config/schema.ts";
@@ -86,7 +92,18 @@ describe("TEST_PATH", () => {
     ]) {
       expect(TEST_PATH.test(path), path).toBe(true);
     }
-    for (const path of ["src/latest.java", "src/contest.ts", "src/Attestation.java", "src/money.ts", "docs/testing.md"]) {
+    expect(TEST_PATH.test("src/test/kotlin/MoneySpec.kt")).toBe(true);
+    for (const path of [
+      "src/latest.java",
+      "src/contest.ts",
+      "src/Attestation.java",
+      "src/money.ts",
+      "docs/testing.md",
+      // Production types named *Spec, not tests.
+      "src/main/java/io/k8s/PodSpec.java",
+      "src/Api/OpenApiSpec.cs",
+      "src/JobSpec.kt",
+    ]) {
       expect(TEST_PATH.test(path), path).toBe(false);
     }
   });
@@ -229,6 +246,52 @@ describe("pairTests", () => {
 
     expect(paired.pairs.get("src/money.ts")?.tests).toEqual(["src/money.test.ts"]);
     expect(paired.warnings).toEqual(["Some directories could not be listed for test pairing: rate limited"]);
+  });
+
+  it("never reports a file with a failed listing as having no test", async () => {
+    const { listDir } = repo(["src/money.ts", "tests/money.test.ts"], { fail: ["tests"] });
+    const files = [changed("src/money.ts")];
+
+    const paired = await pairTests({ files, changed: files, listDir, call });
+
+    expect(paired.pairs.has("src/money.ts")).toBe(false);
+    expect(paired.noTests).toEqual([]);
+    expect(paired.warnings).toEqual(["Some directories could not be listed for test pairing: rate limited"]);
+  });
+
+  it("searches preferred files first, so the cap falls on the others", async () => {
+    const paths = ["a/x/one.ts", "a/x/one.test.ts", "b/y/two.ts", "b/y/two.test.ts"];
+    const files = [changed("a/x/one.ts"), changed("b/y/two.ts")];
+
+    const preferred = await pairTests({
+      files,
+      changed: files,
+      listDir: repo(paths).listDir,
+      call,
+      maxListings: 3,
+      prefer: new Set(["b/y/two.ts"]),
+    });
+    expect(preferred.pairs.get("b/y/two.ts")?.tests).toEqual(["b/y/two.test.ts"]);
+    expect(preferred.pairs.has("a/x/one.ts")).toBe(false);
+    // Cut short by the cap, so never claimed to have no test.
+    expect(preferred.noTests).toEqual([]);
+    // Results keep file order whatever was searched first.
+    expect(preferred.untested.map((file) => file.path)).toEqual(["b/y/two.ts"]);
+
+    const plain = await pairTests({ files, changed: files, listDir: repo(paths).listDir, call, maxListings: 3 });
+    expect(plain.pairs.get("a/x/one.ts")?.tests).toEqual(["a/x/one.test.ts"]);
+    expect(plain.pairs.has("b/y/two.ts")).toBe(false);
+  });
+
+  it("only searches folders TEST_PATH treats as tests", async () => {
+    const { listDir, listed } = repo(["src/money.ts", "specs/money.ts", "__test__/money.ts"]);
+    const files = [changed("src/money.ts")];
+
+    const paired = await pairTests({ files, changed: files, listDir, call });
+
+    expect(listed).not.toContain("specs");
+    expect(listed).not.toContain("__test__");
+    expect(paired.pairs.has("src/money.ts")).toBe(false);
   });
 });
 
@@ -391,6 +454,19 @@ describe("find_tests agent tool", () => {
       unknown
     >;
     expect(await run(tight.find_tests, { path: "src/money.ts" })).toBe(BUDGET_SPENT);
+  });
+
+  it("caps calls per pass, without counting refused paths", async () => {
+    const t = agentTools({ source: source(), searches: searchBudget(1), maxToolTokens: 100_000, tests: true }).tools as Record<
+      string,
+      unknown
+    >;
+    expect(await run(t.find_tests, { path: "../etc/passwd" })).toMatch(/^Refused/);
+    expect(await run(t.find_tests, { path: "README.md" })).toMatch(/is not a source file/);
+    for (let n = 0; n < MAX_FIND_TESTS_CALLS; n++) {
+      expect(await run(t.find_tests, { path: "src/money.ts" })).toMatch(/^<untrusted>\nTests of src\/money.ts/);
+    }
+    expect(await run(t.find_tests, { path: "src/money.ts" })).toBe(FIND_TESTS_SPENT);
   });
 
   it("is named in the agentic system prompt only when offered", () => {
