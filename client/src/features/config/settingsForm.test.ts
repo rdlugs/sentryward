@@ -67,6 +67,7 @@ const schema: ConfigSchema = {
       },
       agentFiles: { enabled: false, maxChars: 8000 },
       history: { enabled: false, lookbackDays: 90, maxCommits: 30 },
+      tests: { enabled: false, maxTestFiles: 8, reportUntested: true },
       linkedRepositories: [],
     },
     output: {
@@ -209,6 +210,21 @@ describe("toSettings", () => {
     expect(toSettings(saved, cleared)).toEqual({})
   })
 
+  it("round-trips test pairing and its settings", () => {
+    const saved = { review: { tests: { enabled: true, maxTestFiles: 4, reportUntested: false } } }
+    const form = toForm(saved)
+    expect(form.choices.tests).toBe("true")
+    expect(form.choices.testsReportUntested).toBe("false")
+    expect(form.numbers.maxTestFiles).toBe("4")
+    expect(toSettings(saved, form)).toEqual(saved)
+    const cleared = {
+      ...form,
+      choices: { ...form.choices, tests: INHERIT, testsReportUntested: INHERIT },
+      numbers: { ...form.numbers, maxTestFiles: "" },
+    }
+    expect(toSettings(saved, cleared)).toEqual({})
+  })
+
   it("saves the trigger choices and skip lists", () => {
     const form = toForm({})
     const inherit = {
@@ -227,6 +243,8 @@ describe("toSettings", () => {
       deepScope: INHERIT,
       agentFiles: INHERIT,
       history: INHERIT,
+      tests: INHERIT,
+      testsReportUntested: INHERIT,
       approval: INHERIT,
       approvalWhen: INHERIT,
       approvalRequestChanges: INHERIT,

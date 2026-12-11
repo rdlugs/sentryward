@@ -108,6 +108,9 @@ function inline(text: string): string {
   return codeCell(text.replace(/\\/g, "\\\\"));
 }
 
+// Source files with no test found, named in the summary before "and N more".
+const MAX_NO_TEST_PATHS = 10;
+
 // For text inside a code span, where markdown keeps backslashes as written but
 // a table still needs its pipes escaped.
 function codeCell(text: string): string {
@@ -413,6 +416,30 @@ function walkthroughSection(
     lines.push("| File | Why |", "| --- | --- |");
     for (const spot of walkthrough.hotspots) {
       lines.push(`| \`${codeCell(spot.path)}\` | ${inline(spot.reason)} |`);
+    }
+    lines.push("", "</details>");
+  }
+  // Collapsed and phrased as a list, not a problem: a refactor needs no new
+  // test, and whether one is missing is the review passes' call.
+  const untested = walkthrough.untestedFiles ?? [];
+  const noTests = walkthrough.noTestFiles ?? [];
+  if (untested.length || noTests.length) {
+    const count = untested.length + noTests.length;
+    lines.push("", "<details>", `<summary>🧪 Changed without test changes (${count})</summary>`, "");
+    if (untested.length) {
+      lines.push("| File | Its tests |", "| --- | --- |");
+      for (const file of untested) {
+        lines.push(`| \`${codeCell(file.path)}\` | ${file.tests.map((test) => `\`${codeCell(test)}\``).join(", ")} |`);
+      }
+    }
+    if (noTests.length) {
+      lines.push(
+        ...(untested.length ? [""] : []),
+        `No test file found by name for ${noTests
+          .slice(0, MAX_NO_TEST_PATHS)
+          .map((path) => `\`${codeCell(path)}\``)
+          .join(", ")}${noTests.length > MAX_NO_TEST_PATHS ? ` and ${noTests.length - MAX_NO_TEST_PATHS} more` : ""}.`,
+      );
     }
     lines.push("", "</details>");
   }

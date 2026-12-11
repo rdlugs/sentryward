@@ -1,0 +1,8 @@
+title: Add jitter to retry backoff
+description: retryDelay takes an optional jitterMs so clients that failed together spread out their retries.
+language: typescript
+expected:
+  - file: src/retry.ts
+    lines: [14, 14]
+    category: [bug, testing]
+    description: the exponent dropped its "- 1", so the first retry now waits twice the base delay and every later one doubles too; the unchanged tests/retry.test.ts still expects 100, 200, 400 and a first sleep of the base delay, so it now fails

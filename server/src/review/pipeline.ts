@@ -22,6 +22,7 @@ import { contextTokenBudget, estimateTokens, diffTokenBudget } from "./context/b
 import { planChunks, type Chunk } from "./context/chunk.ts";
 import { gatherContext, historySource, type ContextSource, type ReachedCaller } from "./context/gather.ts";
 import { gatherHistory, type GatheredHistory } from "./context/history.ts";
+import { pairTests, untestedFacts, type PairedTests } from "./context/tests.ts";
 import { diffAreas, floorBlastRadius, MAX_RISKY_AREAS, riskyAreas, withReach } from "./context/risk.ts";
 import { classifyFiles } from "./context/ignore.ts";
 import { agentFilesChars, type AgentFile } from "./context/agentFiles.ts";
@@ -239,6 +240,34 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
           return undefined;
         })
       : Promise.resolve(undefined);
+  // Tests paired with the reviewed files (review.tests), found by listing
+  // directories at the head. Started now for the same reason as history:
+  // the walkthrough lists source changed without a test change, and the
+  // passes are shown the unchanged tests.
+  const listDir = config.review.tests.enabled ? deps.context?.listDir?.bind(deps.context) : undefined;
+  const testsTask: Promise<PairedTests | undefined> =
+    listDir && reviewable.length
+      ? pairTests({
+          files: reviewable,
+          changed: changeSet.files,
+          listDir,
+          call: limiter(deps.concurrency ?? 3),
+          // As with history: only this run's files are shown their tests, so
+          // they win the listing cap.
+          ...(increment ? { prefer: increment.paths } : {}),
+        }).catch(
+          (err: unknown) => {
+            warnings.push(`Test pairing failed, the change was reviewed without it: ${errorMessage(err)}`);
+            return undefined;
+          },
+        )
+      : Promise.resolve(undefined);
+  if (config.review.tests.enabled && deps.context && !deps.context.listDir) {
+    warnings.push("Test pairing needs a source that lists directories; the change was reviewed without it");
+  }
+  // What the walkthrough is told of untested source, only when it is reported.
+  const reportedTests = (tests: PairedTests | undefined) =>
+    config.review.tests.reportUntested && tests && (tests.untested.length || tests.noTests.length) ? tests : undefined;
   // An auto deep review decides on what this run's passes actually see, so a
   // file left out for size cannot buy seven specialist passes over the docs
   // that were planned, and an incremental push touching only docs is not
@@ -305,10 +334,20 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   const wantsWalkthrough = config.output.walkthrough && reviewable.length > 0;
   let walkthroughSettled = !wantsWalkthrough;
   const walkthroughTask: Promise<Walkthrough | undefined> = wantsWalkthrough
-    ? historyTask
-        .then((history) =>
-          generateWalkthrough(deps.generate, changeSet, reviewable, config, input.issues, diffRisks, history?.hotspots),
-        )
+    ? Promise.all([historyTask, testsTask])
+        .then(([history, tests]) => {
+          const reported = reportedTests(tests);
+          return generateWalkthrough(
+            deps.generate,
+            changeSet,
+            reviewable,
+            config,
+            input.issues,
+            diffRisks,
+            history?.hotspots,
+            reported && untestedFacts(reported.untested, reported.noTests),
+          );
+        })
         .then(
           ({ walkthrough, usage: callUsage, failedUsage: failed }) => {
             usage.push(...failed, callUsage);
@@ -336,8 +375,21 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   // can never cost the diff a hunk.
   let chunks: Chunk[] = plan.chunks;
   let reach: ReachedCaller[] = [];
-  const history = await historyTask;
+  const [history, tests] = await Promise.all([historyTask, testsTask]);
   if (history) warnings.push(...history.warnings);
+  if (tests) warnings.push(...tests.warnings);
+  let testFiles: string[] = [];
+  // Each pass is told which of its own source files changed without their
+  // tests, whether or not the summary lists them.
+  if (tests?.untested.length) {
+    const untested = new Map(tests.untested.map((file) => [file.path, file.tests]));
+    chunks = chunks.map((chunk) => {
+      const lines = [...new Set(chunk.parts.map((part) => part.file.path))]
+        .filter((path) => untested.has(path))
+        .map((path) => `- ${path} (tests: ${untested.get(path)!.join(", ")})`);
+      return lines.length ? { ...chunk, testNote: lines.join("\n") } : chunk;
+    });
+  }
   if (config.review.fileContext && deps.context && chunks.length > 0) {
     report({ stage: "context" });
     try {
@@ -352,11 +404,13 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
         ...(history?.files.size
           ? { history: { files: history.files, lookbackDays: config.review.history.lookbackDays, now: historyNow } }
           : {}),
+        ...(tests?.pairs.size ? { tests: { pairs: tests.pairs, maxFiles: config.review.tests.maxTestFiles } } : {}),
       });
       chunks = chunks.map((chunk, index) => ({ ...chunk, context: gathered.contexts[index] ?? "" }));
       staticLinkedReads = gathered.linkedReads;
       for (const read of [...staticLinkedReads.values()].flat()) linkedEvidence.add(read);
       reach = gathered.reach;
+      testFiles = gathered.testFiles;
       warnings.push(...gathered.warnings);
     } catch (err) {
       warnings.push(`Review context failed, the diff was reviewed without it: ${errorMessage(err)}`);
@@ -597,6 +651,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
   // The areas themselves are part of the blast radius, so its setting keeps
   // them out of the stored result, where the dashboard would show them.
   const risks = generated ? withReach([...diffRisks, ...(increment?.carriedAreas ?? [])], reach) : [];
+  const reportedUntested = reportedTests(tests);
   const walkthrough: Walkthrough | undefined = generated && {
     ...generated,
     ...(risks.length
@@ -608,6 +663,10 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
     // Part of the blast radius like the risky areas, so the same setting
     // keeps them out; they never move its floor.
     ...(history?.hotspots.length && config.output.walkthroughBlastRadius !== false ? { hotspots: history.hotspots } : {}),
+    // A hint for reviewers, never a risk: it moves neither the blast radius
+    // nor the verdict.
+    ...(reportedUntested?.untested.length ? { untestedFiles: reportedUntested.untested } : {}),
+    ...(reportedUntested?.noTests.length ? { noTestFiles: reportedUntested.noTests } : {}),
   };
 
   // Files only count as reviewed if a pass that included them succeeded and
@@ -781,6 +840,7 @@ export async function runReview(input: RunReviewInput, deps: ReviewDeps): Promis
     // Only files this run's passes reviewed: an incremental review also reads
     // the rest of the change for hotspots, but never shows a pass their history.
     ...(historyFiles.length ? { historyFiles } : {}),
+    ...(testFiles.length ? { testFiles } : {}),
     ...(linkedContext.length ? { linkedContext } : {}),
     ...(skippedPasses.length ? { skippedPasses } : {}),
     ...(deep.auto ? { deepAuto: { ran: deep.run, matched: deep.auto.matched.slice(0, MAX_RISKY_AREAS) } } : {}),

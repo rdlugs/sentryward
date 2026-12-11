@@ -59,10 +59,15 @@ export async function reviewChunkAgentic(
     "code_review",
     linked.length > 0,
     !!historySource(context.source),
+    config.review.tests.enabled && !!context.source.listDir,
   );
   for (const { model, connection } of models) {
     // Each model starts its own budget; the searches stay shared.
-    const { tools, reads } = agentTools({ ...context, maxToolTokens: config.review.agent.maxToolTokens });
+    const { tools, reads } = agentTools({
+      ...context,
+      maxToolTokens: config.review.agent.maxToolTokens,
+      tests: config.review.tests.enabled,
+    });
     let response: AgenticResponse<ReviewOutput>;
     try {
       response = await generateAgentic({

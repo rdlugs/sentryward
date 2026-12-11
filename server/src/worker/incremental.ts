@@ -120,8 +120,9 @@ export async function incrementFor({
   // the setting existed, so the default (off) is what that review used:
   // turning them on since still forces one. Configs stored before models had
   // connections of their own ran every model on the primary one, which is
-  // what no purpose connection (null) means. Git history was likewise off for
-  // every review stored before review.history existed.
+  // what no purpose connection (null) means. Git history and test pairing were
+  // likewise off for every review stored before review.history and
+  // review.tests existed.
   const lastConfig = stored && {
     ...stored,
     llm: {
@@ -135,6 +136,7 @@ export async function incrementFor({
       impactDepth: stored.review.impactDepth ?? config.review.impactDepth,
       agentFiles: stored.review.agentFiles ?? DEFAULT_CONFIG.review.agentFiles,
       history: stored.review.history ?? DEFAULT_CONFIG.review.history,
+      tests: stored.review.tests ?? DEFAULT_CONFIG.review.tests,
     },
   };
   if (!lastConfig || !isDeepStrictEqual(reviewSettings(lastConfig), reviewSettings(config))) {

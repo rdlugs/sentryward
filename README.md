@@ -1670,6 +1670,7 @@ context as a static one, and may call these tools:
 | `search_code` | Searches code; shared by the whole review, since GitHub rate-limits code search |
 | `list_dir` | Lists at most 50 entries, directories marked with `/` and symlinks with `@`, to find a changed file's tests or siblings |
 | `file_history`, `blame_lines` | The newest commits that changed a file (at most 20), and which commit last changed given old-file lines (at most 200 a call), both before the change; offered only when [git history](#git-history) is on |
+| `find_tests` | The test files of a source file at the head, found by name (at most 10 directory listings a call and 5 calls a pass, cached per commit); offered only when [test pairing](#test-pairing) is on |
 | `read_linked_file`, `search_linked_repo`, `list_linked_dir` | The same, in a [linked repository](#linked-repositories); offered only when the review has some |
 | `report_findings` | Reports the pass's findings |
 
@@ -1919,6 +1920,62 @@ review:
   after direct callers. Reads that fail show as a warning; the review runs
   without them. The review page's sidebar says how many files' history it read.
 
+### Test pairing
+
+`review.tests` pairs each changed source file with its tests, so a pass can see
+whether a behaviour it changes is still covered, or now asserted wrongly, and
+reviewers can see which source changed without its tests. Off by default; turn
+it on with **Test pairing** under Scope and context on the Finding Types tab,
+or in `.sentryward.yaml`:
+
+```yaml
+review:
+  tests:
+    enabled: true
+    max_test_files: 8       # 1-20, unchanged test files read per review
+    report_untested: true   # list source changed without a test change
+```
+
+- **How tests are found:** by file name, through directory listings at the
+  head: a sibling (`money.test.ts`, `money.spec.tsx`, `money_test.go`,
+  `test_money.py`, `money_spec.rb`, `MoneyTest.java`), a `__tests__/` folder
+  beside the file, or a `tests/`, `test/` or `spec/` folder up to four levels
+  above it, including a mirrored tree below it (`src/test/java/...` for
+  `src/main/java/...`, `tests/billing/` for `pkg/billing/`). A file named
+  `index`, `main` or `mod` goes by its folder's name. A dotted name is matched
+  whole first: `user.service.ts` pairs with `user.service.spec.ts`, or with a
+  plain `user.spec.ts` when there is none, but never with
+  `user.controller.spec.ts`. The closest two tests by path are kept. Docs, configuration, type declarations, binaries and deleted
+  files are never paired.
+- **What a pass sees:** for each unchanged paired test, a `CONTEXT` block
+  labelled `tests of <file>` with the lines that call what the pass changes,
+  or the test names when it calls none of them. Tests the change itself edits
+  are already in the diff. Each pass is also told which of its files changed
+  without their tests. The model is told a missing or stale test is a finding
+  only when the change adds or alters behaviour no test reaches, never for a
+  refactor, a rename or a configuration change.
+- **Changed without test changes:** with `report_untested` on, the walkthrough
+  and the summary comment list the source files whose tests did not change,
+  and those with no test found by name (phrased that way, since the
+  convention may simply not match). A file whose search was cut short (the
+  listing cap, a failed listing, or a directory too large for the forge to
+  list whole) is never listed as having no test. A pure deletion is never
+  listed. The list
+  is a hint for reviewers: it never becomes a finding, never moves the blast
+  radius or the verdict, and never holds back an approval.
+- **Agentic passes** also get `find_tests` (see
+  [Thinking and agentic context](#thinking-and-agentic-context)).
+- **Cost:** at most 20 directory listings per review, nearest first, each
+  cached per commit, then up to `max_test_files` file reads. No code search,
+  so it never spends the search budget. Test blocks need
+  `review.file_context`, and fit into the context budget after direct
+  callers. Test files are content the change's author can edit, like any
+  other context. A listing that fails, or the listing cap, shows as a
+  warning; the review runs without what it missed, and a file whose search
+  either cut short is never listed as having no test. An incremental review
+  searches its own files first. The review page's sidebar says how many test
+  files a pass was shown.
+
 ### Linked repositories
 
 `review.linked_repositories` lets a review read up to three other repositories
@@ -2057,6 +2114,10 @@ review:
     enabled: false          # blame of the edited lines, recent commits, hotspots in the walkthrough
     lookback_days: 90       # how far back churn and recent fixes count (7-365)
     max_commits: 30         # commits read per changed file (5-100)
+  tests:                    # tests paired with the changed files as context (see Test pairing)
+    enabled: false          # found by file name through directory listings, never a code search
+    max_test_files: 8       # unchanged test files read per review (1-20)
+    report_untested: true   # list source changed without a test change in the walkthrough and summary
   linked_repositories: []   # up to 3 repositories of the workspace read as evidence, e.g. [{ repo: acme/backend-api, ref: main }]
 output:
   walkthrough: true         # the PR summary
@@ -2996,7 +3057,8 @@ docker compose exec worker npm run eval -- --model anthropic/claude-sonnet-5-5 -
 | `--context` | the case's setting (`static`) | `static` or `agentic` |
 | `--deep` | the case's setting (off) | turn [deep review](#deep-review) on, and list each specialist's hits, false positives and cost |
 | `--deep-passes` | the config's (`separate`) | `grouped` or `separate` specialist passes for a deep run; with `--compare --deep`, compare the other mode (baseline) against the one given (candidate) instead of deep review off and on |
-| `--compare` | off | review every case twice, with thinking off and static context, then with `--thinking` (default `medium`) and `--context`, and print recall, precision and cost side by side. With `--deep`, compare deep review off and on instead, both with the `--thinking` and `--context` given |
+| `--tests` | the case's setting (off) | turn [test pairing](#test-pairing) (`review.tests`) on |
+| `--compare` | off | review every case twice, with thinking off and static context, then with `--thinking` (default `medium`) and `--context`, and print recall, precision and cost side by side. With `--deep`, compare deep review off and on instead, both with the `--thinking` and `--context` given. With `--tests`, compare test pairing off and on the same way (not together with `--deep`) |
 | `--out` | `server/evals/reports/<time>-<model>.json` | where to write the report |
 
 **How cases are scored.** Each case runs through `runReview` with the default

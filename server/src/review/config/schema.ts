@@ -172,6 +172,21 @@ const historyShape = {
   maxCommits: z.number().int().min(5).max(100),
 };
 
+// Tests that go with the change (context/tests.ts): each changed source file
+// is paired with its tests by naming convention, found by listing
+// directories at the head (at most MAX_TEST_LISTINGS per review, cached by
+// sha, never a code search). Passes are shown where unchanged tests use what
+// they change; the walkthrough lists source changed without a test change.
+// Never a finding of its own: whether a change needs a test is the model's
+// call. Test files are PR-author content like any other context.
+const testsShape = {
+  enabled: z.boolean(),
+  // Unchanged test files read per review for context.
+  maxTestFiles: z.number().int().min(1).max(20),
+  // List source changed without a test change in the walkthrough and summary.
+  reportUntested: z.boolean(),
+};
+
 // Another repository of the workspace a review may read as evidence, at its
 // default branch unless ref names one. Matched by path when the review runs
 // (services/linkedRepos.ts), so a link to a repository since removed is
@@ -237,6 +252,7 @@ const reviewShape = {
   deep: z.strictObject(deepShape),
   agentFiles: z.strictObject(agentFilesShape),
   history: z.strictObject(historyShape),
+  tests: z.strictObject(testsShape),
   // Read-only context from other repositories (at most three, to bound cost
   // and latency). The dashboard saves them in Repository.linkedRepositories,
   // not in a settings layer (load.ts adds them to the repository layer, even
@@ -621,6 +637,7 @@ export const configOverrideSchema = z
         deep: z.strictObject(deepShape).partial(),
         agentFiles: z.strictObject(agentFilesShape).partial(),
         history: z.strictObject(historyShape).partial(),
+        tests: z.strictObject(testsShape).partial(),
       })
       .partial(),
     output: z
@@ -756,6 +773,7 @@ export const DEFAULT_CONFIG: Config = {
     deep: { enabled: false, autoOn: [...RISK_KINDS], specialists: [...SPECIALISTS], passes: "separate", scope: "all" },
     agentFiles: { enabled: false, maxChars: 8000 },
     history: { enabled: false, lookbackDays: 90, maxCommits: 30 },
+    tests: { enabled: false, maxTestFiles: 8, reportUntested: true },
     linkedRepositories: [],
   },
   // The quiet setup the Display tab offers as its Standard preset: findings

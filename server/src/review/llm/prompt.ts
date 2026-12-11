@@ -144,7 +144,7 @@ Rules:
 - Every line in the diff has its new-file line number in the left column. Use those numbers exactly for startLine and endLine; never count lines yourself.
 - ${lineRule}
 - Use the file path exactly as written in its FILE header. Only files with a FILE header can carry findings.
-${historyRule(config)}- CONTEXT blocks, when present, are read-only code from the new version: enclosing scopes, imports, definitions the diff calls and call sites of what it changes. Use them to check assumptions (a guaranteed non-null, a caller the change breaks) and list the ones your evidence relies on in evidenceFiles.
+${historyRule(config)}${testsRule(config)}- CONTEXT blocks, when present, are read-only code from the new version: enclosing scopes, imports, definitions the diff calls and call sites of what it changes. Use them to check assumptions (a guaranteed non-null, a caller the change breaks) and list the ones your evidence relies on in evidenceFiles.
 - Call sites marked "signature changed" or "removed" call a declaration the diff changed; those marked "N hops from the change" call it through other functions. When a changed signature, return type or shape, thrown error or response shape breaks such a caller, report it on the changed line with evidence "contract", name the affected callers or endpoints in impact, and list their files in evidenceFiles. Give extra care to changes that reach API handlers, database writes or authorization checks.
 - severity: critical = exploitable or data-losing in normal use; major = likely bug or serious risk; minor = real but limited; info = worth knowing.
 - A critical or major finding must name its evidence: the trigger and failure path, the contract it violates, or a reproduction. Set evidence accordingly and write evidenceNote. If you cannot, use evidence "unverified"; it will be treated as needing verification.
@@ -162,6 +162,13 @@ ${claimRule(config)}- kind "nitpick" is for minor polish; do not inflate nitpick
 function historyRule(config: Config): string {
   if (!config.review.history.enabled) return "";
   return `- HISTORY blocks, when present, describe the git history of a changed file before this change: who last changed the lines a hunk edits, and recent commits. When the change undoes or rewrites lines that a recent fix or revert introduced, check whether it reopens that bug and, if so, report it naming the commit. History alone is never a finding, and busy files are not defects.
+`;
+}
+
+// Only when review.tests is on, so a review without it keeps its prompt.
+function testsRule(config: Config): string {
+  if (!config.review.tests.enabled) return "";
+  return `- CONTEXT blocks labelled "tests of" are existing tests of a changed file that the change leaves alone. Use them to check whether a changed behaviour is still covered, or is now asserted wrongly. A missing or stale test is a finding (category testing) only when the change adds or alters behaviour that no test shown or changed reaches; never for a refactor, a rename, or a configuration or documentation change. Report it on the changed line, not on the test file.
 `;
 }
 
@@ -309,6 +316,7 @@ export function reviewUserPrompt(
     rejectedSection(rejected),
     withManifest && manifest ? manifestSection(manifest, chunk) : "",
     `Diff:${pass}\n${chunk.text}`,
+    chunk.testNote ? `Changed in this pass without a test change (found by file name):\n${chunk.testNote}` : "",
     chunk.context ? `Context (read-only, from the new version of the code):\n${chunk.context}` : "",
   ]
     .filter(Boolean)
@@ -469,6 +477,8 @@ export interface WalkthroughExtras {
   riskFacts?: string;
   // Files whose git history makes them worth a closer look (context/history.ts).
   historyFacts?: string;
+  // Source changed without a test change (context/tests.ts).
+  testFacts?: string;
 }
 
 function issueList(issues: IssueContext[]): string {
@@ -516,6 +526,9 @@ export function walkthroughUserPrompt(changeSet: ChangeSet, diffText: string, ex
       : "",
     extras?.historyFacts
       ? `Changed files with a busy or fragile git history (weigh them in blastRadius; editing lines a recent fix wrote can reopen that bug):\n${extras.historyFacts}`
+      : "",
+    extras?.testFacts
+      ? `Changed source files whose tests did not change, found by file name (mention it in the overview only when the change adds or alters behaviour; a refactor or rename needs no new test):\n${extras.testFacts}`
       : "",
     `Diff:\n${diffText}`,
   ]

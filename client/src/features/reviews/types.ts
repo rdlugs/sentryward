@@ -40,6 +40,13 @@ export interface Hotspot {
   reason: string
 }
 
+// A changed source file whose paired tests the change leaves alone
+// (review.tests). A hint, never a finding.
+export interface UntestedFile {
+  path: string
+  tests: string[]
+}
+
 export interface IssueRef {
   ref: string
   title: string
@@ -220,6 +227,8 @@ export interface ReviewResult {
     relatedIssues?: (IssueRef & { reason: string })[]
     riskyAreas?: RiskyArea[]
     hotspots?: Hotspot[]
+    untestedFiles?: UntestedFile[]
+    noTestFiles?: string[]
   }
   // Set when deep review was on auto: whether it ran, and the selected risky
   // areas considered by the decision. `matched` can be non-empty with
@@ -233,6 +242,9 @@ export interface ReviewResult {
   agentFiles?: string[]
   // Changed files whose git history the review read (review.history).
   historyFiles?: string[]
+  // Unchanged test files paired with the change that a pass was shown
+  // (review.tests).
+  testFiles?: string[]
   // Linked repositories the review actually read, with the commit and files.
   linkedContext?: { repo: string; ref: string; sha: string; files: string[] }[]
   // Set when only the files changed since an earlier completed review were

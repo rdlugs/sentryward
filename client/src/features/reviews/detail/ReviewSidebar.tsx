@@ -321,6 +321,13 @@ function ChangeCard({ review, result }: { review: ReviewDetail; result: ReviewRe
             </span>
           </Row>
         )}
+        {result?.testFiles && result.testFiles.length > 0 && (
+          <Row label="Paired tests">
+            <span title={`Unchanged test files the reviewer was shown: ${result.testFiles.join(", ")}`}>
+              {result.testFiles.length} file{result.testFiles.length === 1 ? "" : "s"}
+            </span>
+          </Row>
+        )}
         {result?.linkedContext && result.linkedContext.length > 0 && (
           // Only repositories a pass read; the commit and files are on hover.
           <Row label="Linked repos">

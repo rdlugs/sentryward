@@ -10,6 +10,33 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Test pairing: `review.tests` (off by default; **Test pairing** under Scope
+  and context, or `tests:` in `.sentryward.yaml` with `enabled`,
+  `max_test_files` and `report_untested`) pairs each changed source file with
+  its tests by file name (siblings such as `foo.test.ts`, `foo_test.go`,
+  `test_foo.py` and `FooTest.java`, a `__tests__/` folder, or a `tests/`,
+  `test/` or `spec/` folder up to four levels up, mirrored trees included),
+  found through at most 20 cached directory listings per review, never a code
+  search. A dotted name is matched by its whole name first, so
+  `user.service.ts` pairs with `user.service.spec.ts` (or a plain
+  `user.spec.ts`) but never with `user.controller.spec.ts`. Each pass is shown a `tests of <file>` CONTEXT block with where the
+  unchanged tests call what it changes (or their test names), after direct
+  callers in the context budget, and is told which of its files changed
+  without their tests; the model reports a missing or stale test only when
+  behaviour changed. The walkthrough and summary comment list source changed
+  without a test change, and source with no test found by name, as **Changed
+  without test changes**: a hint only, never a finding, a blast radius input
+  or an approval blocker; a file whose search a failed listing, a listing cut
+  off at the forge's page limit or the cap cut short is never listed as
+  having no test, and an incremental review
+  searches its own files first. Agentic passes get a `find_tests` tool (at
+  most 5 calls a pass). The review
+  result records `testFiles`, the test files a pass was shown, in the review
+  page's sidebar. Reviews stored before the setting existed still allow an
+  incremental review on the next push. The eval runner gains `--tests`
+  (and `--compare --tests`, test pairing off against on), with a new
+  `ts-stale-retry-test` case whose unchanged test contradicts the change.
+
 - Reactions as implicit feedback on findings: the worker reads 👍/👎 on
   Sentryward's inline comments (GitHub reactions, GitLab award emoji) once a
   change has gone an hour without a review, again daily while it is open, and
@@ -74,6 +101,16 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   stores them). The client copy of the host pattern
   matching shares the server's test cases; the server check stays
   authoritative.
+
+### Changed
+
+- Test files are recognised by more conventions everywhere a review tells
+  tests from code (pass ordering, risky areas, git history, specialist
+  scope): `foo_test.go`, `test_foo.py`, `foo_test.py`, `foo_spec.rb`, and
+  `FooTest.java`-style class names (case-sensitive, so `Latest.java` is not a
+  test; `FooSpec.java` is not one either, since production types such as
+  `PodSpec` share that form). `.test.`/`.spec.` names and test folders now match in lower or
+  title case only.
 
 ### Fixed
 
