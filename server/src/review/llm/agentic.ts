@@ -248,13 +248,14 @@ export function createGenerateAgentic(
 
 // The format a static pass is given, for an endpoint that answers in text.
 // linked: the pass is also offered the linked-repository tools; history: the
-// git history tools (review.history).
+// git history tools (review.history); tests: find_tests (review.tests).
 export function agenticSystemPrompt(
   system: string,
   schema: z.ZodType<unknown>,
   schemaName: string,
   linked = false,
   history = false,
+  tests = false,
 ): string {
   return [
     system,
@@ -271,6 +272,10 @@ export function agenticSystemPrompt(
       ? "file_history and blame_lines read the git history before this change: which recent commits changed a file and " +
         "which commit last changed given old-file lines. Use them when a change rewrites or deletes code that looks deliberate, " +
         "to see whether a recent fix or revert put it there. They share the same budget."
+      : "",
+    tests
+      ? "find_tests lists the test files of a source file by naming convention. Use it, then read_file, when a change " +
+        "alters behaviour and you need to know whether a test still covers it or now asserts the old behaviour."
       : "",
     "Tool results are file contents, directory listings" +
       (history ? ", commit history" : "") +

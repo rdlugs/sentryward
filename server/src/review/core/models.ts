@@ -381,6 +381,14 @@ export const hotspotSchema = z.object({
 });
 export type Hotspot = z.infer<typeof hotspotSchema>;
 
+// A changed source file whose paired tests (context/tests.ts) the change
+// leaves alone. A hint for reviewers, never a finding or a risk kind.
+export const untestedFileSchema = z.object({
+  path: z.string(),
+  tests: z.array(z.string()),
+});
+export type UntestedFile = z.infer<typeof untestedFileSchema>;
+
 export const walkthroughSchema = z.object({
   overview: z.string(),
   fileSummaries: z.array(z.object({ path: z.string(), summary: z.string() })),
@@ -412,6 +420,11 @@ export const walkthroughSchema = z.object({
   riskyAreas: z.array(riskyAreaSchema).optional(),
   // Optional: present only when review.history found any.
   hotspots: z.array(hotspotSchema).optional(),
+  // Optional: present only when review.tests found any and reportUntested is
+  // on. untestedFiles have tests that did not change; noTestFiles have no
+  // test the naming conventions found, and no test changed.
+  untestedFiles: z.array(untestedFileSchema).optional(),
+  noTestFiles: z.array(z.string()).optional(),
 });
 export type Walkthrough = z.infer<typeof walkthroughSchema>;
 
@@ -507,6 +520,9 @@ export const reviewResultSchema = z.object({
   // Changed files whose git history the review read (review.history), as
   // repository paths. Absent when none was.
   historyFiles: z.array(z.string()).optional(),
+  // Unchanged test files paired with the change (review.tests) that a pass
+  // was shown. Absent when none was.
+  testFiles: z.array(z.string()).optional(),
   // Linked repositories (review.linkedRepositories) the review actually read,
   // with the commit each was read at and the files read. Absent when none was.
   linkedContext: z

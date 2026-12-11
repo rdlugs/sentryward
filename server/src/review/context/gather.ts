@@ -4,6 +4,7 @@ import type { Chunk, ChunkPart } from "./chunk.ts";
 import type { LinkedRead, LinkedSource } from "./linked.ts";
 import { gatherLinked } from "./linkedGather.ts";
 import { historyBlock, type FileHistory, type HistorySource } from "./history.ts";
+import { testBlock, testsToRead, type TestPair } from "./tests.ts";
 import {
   CONTEXT_PRIORITY,
   MAX_CONTEXT_FILE_CHARS,
@@ -74,6 +75,9 @@ export interface GatherInput {
   // Git history already read for the changed files (history.ts), by path,
   // shown as a HISTORY block beside each part's other context.
   history?: { files: Map<string, FileHistory>; lookbackDays: number; now?: Date };
+  // Tests paired with the changed files (tests.ts), by source path, and the
+  // most unchanged test files to read for them.
+  tests?: { pairs: Map<string, TestPair>; maxFiles: number };
 }
 
 // A file outside the change that calls into it, directly or through others.
@@ -101,6 +105,8 @@ export interface GatheredContext {
   // What each pass was shown of linked repositories, by chunk index: a
   // pass's cross-repo finding is checked against its own chunk's reads only.
   linkedReads: Map<number, LinkedRead[]>;
+  // Paired test files some pass was shown, sorted.
+  testFiles: string[];
   warnings: string[];
 }
 
@@ -246,6 +252,16 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
     return true;
   };
   const depth = Math.max(1, input.depth ?? 1);
+  // Which unchanged test files are read, decided up front in chunk and part
+  // order, so the cap never depends on which read answers first.
+  const testPairs = input.tests?.pairs;
+  const testReads = testPairs
+    ? testsToRead(
+        tracedParts.map((part) => part.file.path),
+        testPairs,
+        input.tests!.maxFiles,
+      )
+    : new Set<string>();
   const reached = new Map<string, ReachedCaller>();
 
   async function definitionBlocks(part: ChunkPart, content: string, inChunk: Set<string>): Promise<ContextBlock[]> {
@@ -363,6 +379,13 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
     const blocks = lines ? fileContextBlocks(part.file, part.hunks, lines) : [];
     if (lines) blocks.push(...(await definitionBlocks(part, lines.join("\n"), inChunk)));
     blocks.push(...callerBlocks(part, (await tracing).get(part) ?? []));
+    for (const test of testPairs?.get(part.file.path)?.tests ?? []) {
+      // A test file in the same pass is shown as its diff already.
+      if (!testReads.has(test) || inChunk.has(test)) continue;
+      const testLines = await read(test);
+      const block = testLines && testBlock(part.file.path, part.hunks, test, testLines);
+      if (block) blocks.push({ ...block, test });
+    }
     const history = input.history?.files.get(part.file.path);
     const block = history && historyBlock(history, part.hunks, input.history!.lookbackDays, input.history!.now);
     if (block) blocks.push(block);
@@ -371,6 +394,7 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
 
   const linkedBlocks = await linkedGathering;
   const linkedReads = new Map<number, LinkedRead[]>();
+  const shownTests = new Set<string>();
   const contexts = await mapLimit(chunks, input.concurrency, async (chunk) => {
     const budget = budgets.get(chunk)!;
     if (budget < MIN_CONTEXT_TOKENS) return "";
@@ -380,6 +404,7 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
     // Evidence is only what a pass was really shown.
     const shown = kept.flatMap((block) => (block.linked ? [block.linked] : []));
     if (shown.length) linkedReads.set(chunk.index, shown);
+    for (const block of kept) if (block.test) shownTests.add(block.test);
     return kept.map((block) => block.text).join("\n\n");
   });
 
@@ -397,5 +422,5 @@ export async function gatherContext(input: GatherInput): Promise<GatheredContext
         : `Caller search failed, so passes saw no call sites: ${searchError}`,
     );
   }
-  return { contexts, reach: [...reached.values()], linkedReads, warnings };
+  return { contexts, reach: [...reached.values()], linkedReads, testFiles: [...shownTests].sort(), warnings };
 }

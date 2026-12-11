@@ -4,6 +4,7 @@ import { estimateTokens } from "../context/budget.ts";
 import { MAX_CONTEXT_FILE_CHARS, fileLines, mergeRanges, renderContext, type LineRange } from "../context/fileContext.ts";
 import { historySource, type ContextSource, type DirListing } from "../context/gather.ts";
 import { commitKind } from "../context/history.ts";
+import { isPairableSource, pairTests } from "../context/tests.ts";
 import type { CommitInfo } from "../forge/types.ts";
 import { linkedLabel, type LinkedSource } from "../context/linked.ts";
 import { neutralizePassTags } from "../llm/prompt.ts";
@@ -36,12 +37,19 @@ import { neutralizePassTags } from "../llm/prompt.ts";
 // The history tools (review.history) read commits and blame at the change's
 // base revision, never the head: commit titles and author names are text
 // anyone with push access wrote, so they are wrapped and capped the same way.
+//
+// find_tests (review.tests) only lists directories at the head, through the
+// same list_dir source, and returns paths; the model reads them with
+// read_file.
 
 export const MAX_READ_LINES = 400;
 export const MAX_SEARCH_PATHS = 10;
 export const MAX_DIR_ENTRIES = 50;
 export const MAX_HISTORY_COMMITS = 20;
 export const MAX_BLAME_TOOL_LINES = 200;
+// Directory listings one find_tests call may make; listings are cached per
+// sha, so asking again about a neighbour costs little.
+export const MAX_FIND_TESTS_LISTINGS = 10;
 const MAX_COMMIT_TITLE = 120;
 
 export const BUDGET_SPENT = "Tool budget for this pass is spent. Call report_findings now with what you have.";
@@ -109,6 +117,8 @@ export interface AgentToolsInput {
   searches: SearchBudget;
   maxToolTokens: number;
   linked?: LinkedSource[];
+  // Offer find_tests (review.tests on); needs a source that lists directories.
+  tests?: boolean;
 }
 
 const REFUSED_PATH = "Refused: use a path relative to the repository root, without '..'.";
@@ -252,6 +262,7 @@ export function agentTools(input: AgentToolsInput) {
       }),
     }),
     ...(history && historyTools(history)),
+    ...(input.tests && listDir && testTools(listDir)),
     ...(linkedNames.length > 0 && linkedTools()),
   } satisfies ToolSet;
 
@@ -304,6 +315,42 @@ export function agentTools(input: AgentToolsInput) {
           const listed = ranges.map((range) => `lines ${range.start}-${range.end}: ${commitLine(range.commit)}`);
           const more = end < endLine ? `\n(capped at line ${end}; call again with startLine ${end + 1})` : "";
           return spend(untrusted(`Blame of ${path} before this change:\n${listed.join("\n")}${more}`));
+        },
+      }),
+    };
+  }
+
+  // Offered only when review.tests is on and the source lists directories.
+  function testTools(list: NonNullable<typeof listDir>) {
+    return {
+      find_tests: tool({
+        description:
+          `Find the test files of a source file at the change's head revision, by naming convention ` +
+          `(foo.test.ts, __tests__/, tests/ mirrors, foo_test.go, test_foo.py, FooTest.java). ` +
+          `Returns paths only; read them with read_file. Path is relative to the repository root.`,
+        inputSchema: z.object({ path: z.string() }),
+        execute: async ({ path: requested }) => {
+          if (used >= input.maxToolTokens) return BUDGET_SPENT;
+          const path = safePath(requested);
+          if (!path) return REFUSED_PATH;
+          const file = { path, changeType: "modified" as const, isBinary: false, patchUnavailable: false, hunks: [] };
+          if (!isPairableSource(file)) return `${path} is not a source file whose tests can be found by name.`;
+          const paired = await pairTests({
+            files: [file],
+            changed: [],
+            listDir: list,
+            call: (fn) => fn(),
+            maxListings: MAX_FIND_TESTS_LISTINGS,
+          });
+          const tests = paired.pairs.get(path)?.tests ?? [];
+          const note = paired.warnings.length ? `\n(${paired.warnings.join("; ")})` : "";
+          return spend(
+            untrusted(
+              tests.length
+                ? `Tests of ${path}, closest first:\n${tests.join("\n")}${note}`
+                : `No test file found for ${path} by naming convention; it may still be tested elsewhere.${note}`,
+            ),
+          );
         },
       }),
     };

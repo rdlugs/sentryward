@@ -21,6 +21,9 @@ export interface ContextBlock {
   // Set on a block from a linked repository: what it shows, recorded as
   // evidence only if the block makes it into a pass.
   linked?: LinkedRead;
+  // Set on a block from a paired test file (tests.ts): its path, recorded as
+  // read only if the block makes it into a pass.
+  test?: string;
 }
 
 // Callers more than one hop from the change go last among its own code: they
@@ -28,11 +31,14 @@ export interface ContextBlock {
 // repositories rank with them: configured on purpose, but outside the change.
 // Git history (history.ts) is a few lines per file and says why the code is
 // as it is, so it goes after direct callers but before anything further out.
+// Unchanged tests of a changed file (tests.ts) are callers that also say what
+// the code is expected to do, so they go just after the direct callers.
 export const CONTEXT_PRIORITY = {
   scope: 0,
   imports: 1,
   definition: 2,
   callers: 3,
+  tests: 3.2,
   history: 3.5,
   indirectCallers: 4,
   linked: 4,

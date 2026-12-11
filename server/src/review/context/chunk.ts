@@ -17,6 +17,9 @@ export interface Chunk {
   context: string;
   // What an agentic pass read through its tools, rendered the same way.
   toolContext?: string;
+  // This pass's source files whose paired tests the change leaves alone
+  // (review.tests), one per line.
+  testNote?: string;
 }
 
 export interface ChunkPlan {
@@ -24,7 +27,11 @@ export interface ChunkPlan {
   omissions: Omission[];
 }
 
-export const TEST_PATH = /(^|\/)(__tests__|tests?|spec)\/|\.(test|spec)\.[a-z]+$/i;
+// Test directories and the usual test file names: foo.test.ts, foo.spec.tsx,
+// foo_test.go, test_foo.py, foo_test.py, foo_spec.rb, FooTest.java. The
+// class-name forms are case-sensitive, so latest.java is not a test.
+export const TEST_PATH =
+  /(?:^|\/)(?:__tests__|[Tt]ests?|[Ss]pec)\/|\.(?:[Tt]est|[Ss]pec)\.[A-Za-z]+$|_(?:test|spec)\.(?:go|py|rb|exs)$|(?:^|\/)test_[^/]+\.py$|[a-z0-9](?:Tests?|Spec)\.(?:java|kts?|scala|cs|swift|groovy)$/;
 export const SUPPORT_PATH = /\.(md|mdx|txt|rst|ya?ml|json|toml|ini|lock)$|(^|\/)docs?\//i;
 
 // Code that defines behaviour is read first, then the tests that pin it, then

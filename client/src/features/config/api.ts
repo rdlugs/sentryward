@@ -129,6 +129,7 @@ export interface ConfigOverride {
     deep?: { enabled?: DeepEnabled; autoOn?: RiskKind[]; specialists?: string[]; passes?: DeepPasses; scope?: DeepScope }
     agentFiles?: { enabled?: boolean; maxChars?: number }
     history?: { enabled?: boolean; lookbackDays?: number; maxCommits?: number }
+    tests?: { enabled?: boolean; maxTestFiles?: number; reportUntested?: boolean }
     linkedRepositories?: LinkedRepository[]
   }
   output?: {
@@ -239,6 +240,7 @@ export interface EffectiveConfig {
     deep: { enabled: DeepEnabled; autoOn: RiskKind[]; specialists: string[]; passes: DeepPasses; scope: DeepScope }
     agentFiles: { enabled: boolean; maxChars: number }
     history: { enabled: boolean; lookbackDays: number; maxCommits: number }
+    tests: { enabled: boolean; maxTestFiles: number; reportUntested: boolean }
     linkedRepositories: LinkedRepository[]
   }
   output: {

@@ -101,6 +101,8 @@ export async function generateWalkthrough(
   issues: WalkthroughIssues = {},
   risky: RiskyArea[] = [],
   hotspots: Hotspot[] = [],
+  // Source changed without a test change (context/tests.ts untestedFacts).
+  testFacts?: string,
 ): Promise<{ walkthrough: Walkthrough; usage: LlmUsage; failedUsage: LlmUsage[] }> {
   const { output: settings } = config;
   // Nothing to assess or pick from means nothing to ask for.
@@ -116,6 +118,7 @@ export async function generateWalkthrough(
     candidateIssues: candidates,
     ...(risky.length ? { riskFacts: riskFacts(risky) } : {}),
     ...(hotspots.length ? { historyFacts: hotspotFacts(hotspots) } : {}),
+    ...(testFacts ? { testFacts } : {}),
   };
   const schema = walkthroughSchemaFor({
     sequenceDiagram: extras.sequenceDiagram,

@@ -1144,6 +1144,27 @@ describe("Review detail page", () => {
     expect(within(section).getByText("(main -> run)")).toBeInTheDocument()
   })
 
+  it("lists source changed without test changes", async () => {
+    const walkthrough = {
+      ...detail.result!.walkthrough!,
+      untestedFiles: [{ path: "src/money.ts", tests: ["tests/money.test.ts"] }],
+      noTestFiles: ["src/other.ts"],
+    }
+    mockApi({
+      [`GET /api/reviews/${detail.id}`]: {
+        review: { ...detail, result: { ...detail.result!, walkthrough, testFiles: ["tests/money.test.ts"] } },
+      },
+    })
+    renderWithProviders(<App />, { route: `/reviews/${detail.id}?view=overview` })
+
+    const section = await screen.findByRole("region", { name: "Changed without test changes" })
+    await userEvent.click(within(section).getByRole("button", { name: /Changed without test changes/ }))
+    expect(within(section).getByText("src/money.ts")).toBeInTheDocument()
+    expect(within(section).getByText("tests/money.test.ts")).toBeInTheDocument()
+    expect(within(section).getByText("No test file found by name.")).toBeInTheDocument()
+    expect(screen.getByText("Paired tests")).toBeInTheDocument()
+  })
+
   it("says what was posted to the forge", async () => {
     const publication = {
       inlinePosted: [{ fingerprint: "a", forgeCommentId: "1" }, { fingerprint: "b", forgeCommentId: "2" }],

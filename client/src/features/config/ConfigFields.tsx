@@ -492,6 +492,25 @@ const CHOICE_INFO: Record<
       { value: "true", label: "On" },
     ],
   },
+  // Read in server/src/review/context/tests.ts.
+  tests: {
+    label: "Test pairing",
+    description:
+      "Pair each changed source file with its tests by file name (foo.test.ts, __tests__/, tests/ folders, foo_test.go, test_foo.py, FooTest.java) and show each pass where the unchanged tests use what it changes, so a behaviour change its tests no longer match can be caught. Found by listing folders at the head (at most 20 per review, never a code search); with Agentic context the reviewer can also call find_tests. Never a finding of its own: whether a change needs a test is the reviewer's call.",
+    options: [
+      { value: "false", label: "Off" },
+      { value: "true", label: "On" },
+    ],
+  },
+  testsReportUntested: {
+    label: "List changes without test changes",
+    description:
+      "Name the changed source files whose tests did not change, and those with no test found by name, in the walkthrough and the summary comment. A hint for reviewers: it never blocks or fails a review.",
+    options: [
+      { value: "false", label: "Off" },
+      { value: "true", label: "On" },
+    ],
+  },
   // Decided in server/src/review/publish/approve.ts.
   approval: {
     label: "Approve clean reviews",
@@ -740,6 +759,7 @@ const NUMBER_INFO: Record<NumberName, { label: string; description: string }> = 
   maxSearches: { label: "Agent searches", description: "Code searches across the whole review. GitHub rate-limits search." },
   lookbackDays: { label: "History window (days)", description: "How far back commits count toward churn and recent fixes." },
   maxCommits: { label: "Commits per file", description: "The most commits read for each changed file." },
+  maxTestFiles: { label: "Test files read", description: "The most unchanged test files read for context in one review." },
   maxInlineComments: {
     label: "Max inline comments",
     description:
@@ -2214,6 +2234,7 @@ export function ConfigFields(props: {
   const fileContextOff = resolvedFlag("fileContext") === false
   const agentFilesOff = resolvedChoice("agentFiles") === "false"
   const historyOff = resolvedChoice("history") === "false"
+  const testsOff = resolvedChoice("tests") === "false"
   const severityFloorValue = resolvedText("severityFloor")
   const blockOnValue = resolvedText("blockOn")
 
@@ -2718,6 +2739,15 @@ export function ConfigFields(props: {
               <div className="grid gap-4 @md/field-group:grid-cols-2">
                 {numberField("lookbackDays", undefined, historyOff)}
                 {numberField("maxCommits", undefined, historyOff)}
+              </div>
+            </Nested>
+          </div>
+          <div className="flex flex-col gap-4">
+            {choiceField("tests")}
+            <Nested>
+              <div className="grid gap-4 @md/field-group:grid-cols-2">
+                {choiceField("testsReportUntested", testsOff)}
+                {numberField("maxTestFiles", undefined, testsOff)}
               </div>
             </Nested>
           </div>

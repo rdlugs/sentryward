@@ -71,6 +71,7 @@ export const TAB_ERRORS: Record<ConfigTab, (keyof FormErrors)[]> = {
     "impactDepth",
     "lookbackDays",
     "maxCommits",
+    "maxTestFiles",
     "maxSteps",
     "maxToolTokens",
     "maxSearches",

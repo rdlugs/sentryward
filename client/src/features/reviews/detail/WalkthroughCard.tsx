@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react"
-import { BookOpen, ChevronRight, CircleCheck, CircleDashed, CircleHelp, CircleX, FileCode, Flame, ShieldAlert, type LucideIcon } from "lucide-react"
+import { BookOpen, ChevronRight, CircleCheck, CircleDashed, CircleHelp, CircleX, FileCode, Flame, FlaskConical, ShieldAlert, type LucideIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -147,7 +147,8 @@ export function WalkthroughCard({
   expansion: OverviewExpansion
 }) {
   const fileStats = useMemo(() => new Map(files.map((file) => [file.path, file])), [files])
-  const { fileSummaries, labels, linkedIssues, relatedIssues, riskyAreas, hotspots } = walkthrough
+  const { fileSummaries, labels, linkedIssues, relatedIssues, riskyAreas, hotspots, untestedFiles, noTestFiles } = walkthrough
+  const untestedCount = (untestedFiles?.length ?? 0) + (noTestFiles?.length ?? 0)
 
   return (
     <Card>
@@ -206,6 +207,33 @@ export function WalkthroughCard({
                     <span className="font-mono text-xs break-all">{spot.path}</span>
                   </div>
                   <p className="pl-6 text-muted-foreground">{spot.reason}</p>
+                </li>
+              ))}
+            </ul>
+          </WalkthroughSection>
+        )}
+        {untestedCount > 0 && (
+          // A hint for reviewers, not a problem: a refactor needs no new test.
+          <WalkthroughSection title="Changed without test changes" count={untestedCount} expansion={expansion}>
+            <ul className="flex flex-col gap-2">
+              {untestedFiles?.map((file) => (
+                <li key={file.path} className="flex flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FlaskConical className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="font-mono text-xs break-all">{file.path}</span>
+                  </div>
+                  <p className="pl-6 text-muted-foreground">
+                    Its tests did not change: <span className="font-mono text-xs break-all">{file.tests.join(", ")}</span>
+                  </p>
+                </li>
+              ))}
+              {noTestFiles?.map((path) => (
+                <li key={path} className="flex flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FlaskConical className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="font-mono text-xs break-all">{path}</span>
+                  </div>
+                  <p className="pl-6 text-muted-foreground">No test file found by name.</p>
                 </li>
               ))}
             </ul>
