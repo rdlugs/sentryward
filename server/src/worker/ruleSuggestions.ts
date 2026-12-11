@@ -418,27 +418,28 @@ export async function suggestForWorkspace(workspaceId: string, token: string, no
           ORDER BY id FOR NO KEY UPDATE
         `
       : [];
-    const lockedFindings = findingIds.length
-      ? await tx.$queryRaw<{ id: string }[]>`
-          SELECT id FROM findings
-          WHERE id = ANY(${findingIds}::uuid[]) AND suggestion_id IS NULL
-            AND state::text = 'ignored' AND ignore_reason::text = ANY(${LEARNED_REASONS}::text[])
-            AND ignored_at >= ${cutoff}
-          ORDER BY id FOR NO KEY UPDATE
-        `
-      : [];
-    // An upvote taken back, or the finding dismissed, since the evidence was read.
     const endorsedIds = suggestions.flatMap((s) => s.evidence.filter((item) => item.kind === "endorsement").map((item) => item.id));
-    const lockedEndorsed = endorsedIds.length
+    // Dismissals and endorsements are locked in one statement, in id order,
+    // as the reaction sweep locks a change's findings (worker/reactionSweep.ts):
+    // two passes would each be ordered but not the whole, and could deadlock
+    // with it. An endorsement stands while its upvote does and it was not
+    // dismissed since the evidence was read.
+    const lockedFindings = findingIds.length || endorsedIds.length
       ? await tx.$queryRaw<{ id: string }[]>`
           SELECT id FROM findings
-          WHERE id = ANY(${endorsedIds}::uuid[]) AND suggestion_id IS NULL
-            AND state::text <> 'ignored' AND reactions_up > reactions_down
-            AND reactions_read_at >= ${cutoff}
+          WHERE suggestion_id IS NULL
+            AND (
+              (id = ANY(${findingIds}::uuid[])
+                AND state::text = 'ignored' AND ignore_reason::text = ANY(${LEARNED_REASONS}::text[])
+                AND ignored_at >= ${cutoff})
+              OR (id = ANY(${endorsedIds}::uuid[])
+                AND state::text <> 'ignored' AND reactions_up > reactions_down
+                AND reactions_read_at >= ${cutoff})
+            )
           ORDER BY id FOR NO KEY UPDATE
         `
       : [];
-    const standing = new Set([...lockedComments, ...lockedFindings, ...lockedEndorsed].map((row) => row.id));
+    const standing = new Set([...lockedComments, ...lockedFindings].map((row) => row.id));
     const kept = suggestions.filter((s) => s.evidence.every((item) => standing.has(item.id)));
     for (const suggestion of kept) {
       const created = await tx.ruleSuggestion.create({

@@ -1029,6 +1029,22 @@ describe("worker run", () => {
     expect(await runNextRuleSuggestions(new Date(), runDeps)).toMatchObject({ outcome: "not_enough_history" });
   });
 
+  it("locks dismissals and upvoted findings cited in the same run together", async () => {
+    const repo = await githubRepo();
+    await enable({ ruleSuggestionsMinEvidence: 3 });
+    await dismissals(repo.id, 3);
+    for (let number = 4; number <= 6; number++) {
+      const finding = await trackFinding(repo.id, number);
+      await prisma.finding.update({ where: { id: finding.id }, data: { reactionsUp: 2, reactionsReadAt: new Date() } });
+    }
+    const [dismissed] = draft(["d1", "d2", "d3"]).suggestions;
+    const [endorsed] = draft(["e1", "e2", "e3"]).suggestions;
+    const { runDeps } = deps({ suggestions: [dismissed, { ...endorsed!, id: "await-promises", description: "Await every promise." }] });
+
+    expect(await runNextRuleSuggestions(new Date(), runDeps)).toMatchObject({ outcome: "suggested", created: 2 });
+    expect(await prisma.finding.count({ where: { suggestionId: { not: null } } })).toBe(6);
+  });
+
   it("drops a suggestion citing an upvote taken back during the model call", async () => {
     const repo = await githubRepo();
     await enable({ ruleSuggestionsMinEvidence: 3 });

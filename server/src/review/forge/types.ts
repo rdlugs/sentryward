@@ -333,8 +333,18 @@ export interface FindingReactions {
   reactions: FindingReaction[];
 }
 
+// What one read learned. `read` names the fingerprints the forge answered for:
+// their counts are replaced, and one absent from `reactions` has none left
+// (including when no comment carries its marker any more). A fingerprint
+// outside `read` was not asked about and keeps its counts.
+export interface FindingReactionsRead {
+  reactions: FindingReactions[];
+  read: Set<string>;
+}
+
 // Most inline comments one read asks about, newest first, where the forge needs
-// a call per comment (GitLab). A change with more keeps its older counts.
+// a call per comment (GitLab). A change with more keeps its older counts: they
+// are left out of `read`.
 export const MAX_REACTION_COMMENTS = 50;
 
 // Implicit feedback on findings (worker/reactionSweep.ts). Neither forge sends
@@ -342,8 +352,9 @@ export const MAX_REACTION_COMMENTS = 50;
 export interface ForgeFeedback {
   // 👍/👎 on Sentryward's own inline comments for these fingerprints, found by
   // the hidden marker in each thread's first comment. Other reactions are
-  // left out; a comment with none is absent.
-  listFindingReactions(ref: Pick<ForgeRef, "project" | "number">, fingerprints: Set<string>): Promise<FindingReactions[]>;
+  // left out; a comment with none is absent. When a finding's comment was
+  // posted more than once, the newest one speaks for it.
+  listFindingReactions(ref: Pick<ForgeRef, "project" | "number">, fingerprints: Set<string>): Promise<FindingReactionsRead>;
   // Whether the reactor may push to the repository: only they count, as only
   // they teach rules (services/reviewComments.ts).
   reactorCanWrite(project: string, reactor: FindingReaction): Promise<boolean>;

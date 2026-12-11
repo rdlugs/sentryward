@@ -34,6 +34,7 @@ import {
   type ForgeAccount,
   type FindingReaction,
   type FindingReactions,
+  type FindingReactionsRead,
   type ForgeAdapter,
   type ForgeFeedback,
   type ForgeHooks,
@@ -840,18 +841,24 @@ export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
 
   // Discussions do not carry award counts, so each wanted thread costs a call:
   // capped at the newest MAX_REACTION_COMMENTS. Webhooks do not say whether a
-  // user is a bot either; the users API does, asked once per user.
-  async listFindingReactions(ref: Pick<ForgeRef, "project" | "number">, fingerprints: Set<string>): Promise<FindingReactions[]> {
+  // user is a bot either; the users API does, asked once per user. Under the
+  // cap every fingerprint asked about is answered for; past it, only the
+  // threads read are, and the older ones keep their counts.
+  async listFindingReactions(ref: Pick<ForgeRef, "project" | "number">, fingerprints: Set<string>): Promise<FindingReactionsRead> {
     const discussions = await this.http.paginate<GlDiscussion>(`${this.mergeRequest(ref)}/discussions?per_page=100`, nextPage);
     const wanted: { fingerprint: string; noteId: number }[] = [];
     const seen = new Set<string>();
+    let capped = false;
     for (const discussion of discussions.filter((d) => this.isOwn(d)).reverse()) {
       const first = discussion.notes[0]!;
       const print = markersIn(first.body).find((p) => fingerprints.has(p) && !seen.has(p));
       if (!print) continue;
       seen.add(print);
       wanted.push({ fingerprint: print, noteId: first.id });
-      if (wanted.length >= MAX_REACTION_COMMENTS) break;
+      if (wanted.length >= MAX_REACTION_COMMENTS) {
+        capped = true;
+        break;
+      }
     }
     const bots = new Map<number, Promise<boolean>>();
     const isBot = (id: number) => {
@@ -860,10 +867,17 @@ export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
     };
     const out: FindingReactions[] = [];
     for (const { fingerprint, noteId } of wanted) {
-      const awards = await this.http.paginate<GlAwardEmoji>(
-        `${this.mergeRequest(ref)}/notes/${noteId}/award_emoji?per_page=100`,
-        nextPage,
-      );
+      let awards: GlAwardEmoji[];
+      try {
+        awards = await this.http.paginate<GlAwardEmoji>(
+          `${this.mergeRequest(ref)}/notes/${noteId}/award_emoji?per_page=100`,
+          nextPage,
+        );
+      } catch (err) {
+        // Deleted since the list was read: its awards went with it.
+        if (isNotFound(err)) continue;
+        throw err;
+      }
       const kept: FindingReaction[] = [];
       for (const { name, user } of awards) {
         if (!user || (name !== "thumbsup" && name !== "thumbsdown")) continue;
@@ -871,7 +885,7 @@ export class GitLabAdapter implements ForgeAdapter, ForgePublisher, ForgeHooks, 
       }
       if (kept.length) out.push({ fingerprint, reactions: kept });
     }
-    return out;
+    return { reactions: out, read: capped ? new Set(seen) : new Set(fingerprints) };
   }
 
   async reactorCanWrite(project: string, reactor: FindingReaction): Promise<boolean> {

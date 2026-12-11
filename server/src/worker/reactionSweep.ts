@@ -1,3 +1,4 @@
+import type { Prisma } from "../generated/prisma/client.ts";
 import { prisma } from "../lib/prisma.ts";
 import { isNotFound } from "../review/forge/http.ts";
 import type { FindingReactions, ForgeFeedback, ForgeThreads } from "../review/forge/types.ts";
@@ -16,12 +17,18 @@ const REREAD_MS = 24 * 60 * 60 * 1000;
 const CLOSED_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 // An open change no run has touched for this long is taken as abandoned.
 const ACTIVE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+// A change is tried at most this often. A read that keeps failing (a token that
+// lost access, an outage) would otherwise head every batch, as its findings
+// stay unread, and starve the rest.
+const RETRY_MS = 60 * 60 * 1000;
 
 type SweepForge = Pick<ForgeFeedback, "listFindingReactions" | "reactorCanWrite"> & Pick<ForgeThreads, "isSelfLogin">;
 
 export interface ReactionSweepOptions {
   now?: Date;
   batchSize?: number;
+  // Checked before each change: the worker stops the sweep when it shuts down.
+  shouldStop?: () => boolean;
   // Tests pass a stub; the worker builds one from the repository's connection.
   forgeFor?: (connection: Parameters<typeof adapterForConnection>[0]) => SweepForge;
 }
@@ -37,11 +44,13 @@ export async function sweepReactions({
   now = new Date(),
   batchSize = 25,
   forgeFor = adapterForConnection,
+  shouldStop = () => false,
 }: ReactionSweepOptions = {}): Promise<ReactionSweepResult> {
   const quiet = new Date(now.getTime() - QUIET_MS);
   const reread = new Date(now.getTime() - REREAD_MS);
   const closedCutoff = new Date(now.getTime() - CLOSED_WINDOW_MS);
   const activeCutoff = new Date(now.getTime() - ACTIVE_WINDOW_MS);
+  const retryCutoff = new Date(now.getTime() - RETRY_MS);
   // Only findings that have an inline comment can carry reactions. A change a
   // review is queued or running for, or ran recently, is busy: its threads are
   // still moving, and the next quiet pass reads them. A closed change without a
@@ -60,7 +69,8 @@ export async function sweepReactions({
           AND (j.status IN ('queued', 'running') OR j.created_at >= ${quiet})
       )
     GROUP BY p.repository_id, p.number, s.state, s.closed_at, s.checked_at
-    HAVING CASE WHEN s.state IN ('closed', 'merged') THEN
+    HAVING (max(f.reactions_tried_at) IS NULL OR max(f.reactions_tried_at) < ${retryCutoff})
+      AND CASE WHEN s.state IN ('closed', 'merged') THEN
         coalesce(s.closed_at, s.checked_at) >= ${closedCutoff}
         AND (bool_or(f.reactions_read_at IS NULL) OR min(f.reactions_read_at) < coalesce(s.closed_at, s.checked_at))
       ELSE
@@ -82,6 +92,7 @@ export async function sweepReactions({
   // same reviewers react across a repository's changes.
   const canWrite = new Map<string, Promise<boolean>>();
   for (const { repository_id: repositoryId, number } of candidates) {
+    if (shouldStop()) break;
     const repo = byId.get(repositoryId);
     // Deleted since the candidate query: its findings went with it.
     if (!repo) continue;
@@ -89,26 +100,25 @@ export async function sweepReactions({
       const forge = forgeFor(repo.connection);
       const posted = await prisma.postedFinding.findMany({ where: { repositoryId, number }, select: { fingerprint: true } });
       const fingerprints = new Set(posted.map((row) => row.fingerprint));
-      const reactions = await forge.listFindingReactions({ project: repo.fullPath, number }, fingerprints);
+      const { reactions, read } = await forge.listFindingReactions({ project: repo.fullPath, number }, fingerprints);
       const counts = await countAllowed(reactions, (reactor) => {
         const key = `${repositoryId}|${reactor.login.toLowerCase()}`;
         if (!canWrite.has(key)) canWrite.set(key, forge.reactorCanWrite(repo.fullPath, reactor));
         return canWrite.get(key)!;
       }, (login) => forge.isSelfLogin(login));
       result.checked++;
-      result.updated += await store(repositoryId, number, fingerprints, counts, now);
+      result.updated += await store(repositoryId, number, fingerprints, read, counts, now);
     } catch (err) {
       if (isNotFound(err)) {
-        // The change or its comments are gone for good: keep the counts read
-        // last and stop asking.
+        // The change is gone for good (a comment that is gone is the
+        // adapter's to skip): keep the counts read last and stop asking.
         result.checked++;
-        await prisma.finding
-          .updateMany({ where: { repositoryId, number }, data: { reactionsReadAt: now } })
-          .catch(() => undefined);
+        await touch(repositoryId, number, { reactionsReadAt: now, reactionsTriedAt: now }).catch(() => undefined);
         continue;
       }
-      // Anything else is asked again on the next pass.
+      // Anything else is asked again once RETRY_MS has passed.
       result.failed++;
+      await touch(repositoryId, number, { reactionsTriedAt: now }).catch(() => undefined);
       // A constant format string: the path is forge-provided text.
       console.error("[reactions] could not read %s#%d", repo.fullPath, number, err);
     }
@@ -143,35 +153,65 @@ export async function countAllowed(
   return out;
 }
 
-// Replaces the change's counts: a posted finding absent from `counts` has no
-// reactions left. Returns how many findings' counts changed.
+// Findings rows are locked in id order before any is written, here and in
+// worker/ruleSuggestions.ts, which locks evidence the same way: two
+// transactions touching the same change cannot then wait on each other.
+async function lockChange(tx: Prisma.TransactionClient, repositoryId: string, number: number, fingerprints?: string[]): Promise<string[]> {
+  const rows = fingerprints
+    ? await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM findings
+        WHERE repository_id = ${repositoryId}::uuid AND number = ${number} AND fingerprint = ANY(${fingerprints}::text[])
+        ORDER BY id FOR NO KEY UPDATE
+      `
+    : await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM findings
+        WHERE repository_id = ${repositoryId}::uuid AND number = ${number}
+        ORDER BY id FOR NO KEY UPDATE
+      `;
+  return rows.map((row) => row.id);
+}
+
+// Stamps every finding of the change, read or not.
+async function touch(
+  repositoryId: string,
+  number: number,
+  data: { reactionsReadAt?: Date; reactionsTriedAt: Date },
+): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const ids = await lockChange(tx, repositoryId, number);
+    if (ids.length) await tx.finding.updateMany({ where: { id: { in: ids } }, data });
+  });
+}
+
+// Replaces the counts of the findings the forge answered for (`read`): one
+// absent from `counts` has no reactions left. The rest keep theirs, but every
+// posted finding is stamped as read, so a change past the forge's cap is not
+// asked again before the next reread. Returns how many findings' counts
+// changed.
 async function store(
   repositoryId: string,
   number: number,
   fingerprints: Set<string>,
+  read: Set<string>,
   counts: Map<string, ReactionCounts>,
   now: Date,
 ): Promise<number> {
-  const before = await prisma.finding.findMany({
-    where: { repositoryId, number, fingerprint: { in: [...fingerprints] } },
-    select: { fingerprint: true, reactionsUp: true, reactionsDown: true },
-  });
-  const changed = before.filter((row) => {
-    const next = counts.get(row.fingerprint) ?? { up: 0, down: 0 };
-    return next.up !== row.reactionsUp || next.down !== row.reactionsDown;
-  });
-  await prisma.$transaction([
-    ...changed.map((row) => {
+  return prisma.$transaction(async (tx) => {
+    const ids = await lockChange(tx, repositoryId, number, [...fingerprints]);
+    if (!ids.length) return 0;
+    const before = await tx.finding.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, fingerprint: true, reactionsUp: true, reactionsDown: true },
+    });
+    const changed = before.flatMap((row) => {
+      if (!read.has(row.fingerprint)) return [];
       const next = counts.get(row.fingerprint) ?? { up: 0, down: 0 };
-      return prisma.finding.update({
-        where: { repositoryId_number_fingerprint: { repositoryId, number, fingerprint: row.fingerprint } },
-        data: { reactionsUp: next.up, reactionsDown: next.down },
-      });
-    }),
-    prisma.finding.updateMany({
-      where: { repositoryId, number, fingerprint: { in: [...fingerprints] } },
-      data: { reactionsReadAt: now },
-    }),
-  ]);
-  return changed.length;
+      return next.up !== row.reactionsUp || next.down !== row.reactionsDown ? [{ id: row.id, ...next }] : [];
+    });
+    for (const row of changed) {
+      await tx.finding.update({ where: { id: row.id }, data: { reactionsUp: row.up, reactionsDown: row.down } });
+    }
+    await tx.finding.updateMany({ where: { id: { in: ids } }, data: { reactionsReadAt: now, reactionsTriedAt: now } });
+    return changed.length;
+  });
 }

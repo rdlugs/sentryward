@@ -15,8 +15,9 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   change has gone an hour without a review, again daily while it is open, and
   once more after it closes or merges (within 14 days), counting each person
   with push access once per direction and leaving out bots and Sentryward
-  itself. Findings gain `reactionsUp`, `reactionsDown` and `reactionsReadAt`
-  (counts only, no reactor kept; additive migration). A reaction never
+  itself. Findings gain `reactionsUp`, `reactionsDown`, `reactionsReadAt`
+  and `reactionsTriedAt` (counts only, no reactor kept; additive
+  migrations). A reaction never
   changes a finding's state. `GET /api/findings/stats` gains `acceptance`:
   accepted (fixed, or more 👍) against rejected (dismissed as a false
   positive, or more 👎), with a rate and breakdowns by category, model and
@@ -25,8 +26,15 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   details show its reactions. Findings with more 👍 than 👎 become
   "upvoted finding" evidence for rule suggestions (grouped apart from
   dismissals, cited once, `endorsedIds` in the stored evidence). GitLab reads
-  at most the 50 newest threads per change; the forge adapters gain
-  `listFindingReactions` and `reactorCanWrite`.
+  at most the 50 newest threads per change, and older findings keep the
+  counts read before; a finding posted more than once goes by its newest
+  comment on both forges, and a comment deleted mid-read is skipped without
+  losing the rest of the change. A change whose read fails is tried again
+  after an hour rather than heading every batch. The sweep runs in the
+  background, so it never holds up claiming reviews, stops between changes on
+  shutdown, and locks findings in the same order as rule suggestions so the
+  two cannot deadlock. The forge adapters gain `listFindingReactions` and
+  `reactorCanWrite`.
 - Git history as review context: `review.history` (off by default; **Git
   history** under Scope and context, or `history:` in `.sentryward.yaml` with
   `enabled`, `lookback_days` and `max_commits`) shows each pass a `HISTORY`

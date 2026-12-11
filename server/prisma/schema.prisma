@@ -645,6 +645,9 @@ model Finding {
   reactionsDown   Int            @default(0) @map("reactions_down")
   // When the forge was last read for them; null until the first read.
   reactionsReadAt DateTime?      @map("reactions_read_at") @db.Timestamptz
+  // When the sweep last tried, read or not: a change that keeps failing waits
+  // before it is tried again instead of heading every batch.
+  reactionsTriedAt DateTime?     @map("reactions_tried_at") @db.Timestamptz
 
   repository Repository      @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
   lastJob    ReviewJob?      @relation(fields: [lastJobId], references: [id], onDelete: SetNull)

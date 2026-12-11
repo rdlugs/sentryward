@@ -38,16 +38,21 @@ async function finding(number: number, fingerprint: string, data: Partial<Prisma
 
 const reaction = (login: string, up: boolean, extra: Partial<FindingReaction> = {}): FindingReaction => ({ login, up, bot: false, ...extra });
 
+// What the stub forge answers for one change: reactions for every fingerprint
+// asked about, or only for `read` (a capped read), or an error.
+type StubAnswer = FindingReactions[] | { reactions: FindingReactions[]; read: string[] } | Error;
+
 // A forge answering from a table by change number, recording what it was asked.
-function stubForge(byNumber: Record<number, FindingReactions[] | Error>, writers = new Set(["alice", "bob", "carol"])) {
+function stubForge(byNumber: Record<number, StubAnswer>, writers = new Set(["alice", "bob", "carol"])) {
   const asked: number[] = [];
   const permissionChecks: string[] = [];
   const forge = {
-    listFindingReactions: async (ref: { number: number }) => {
+    listFindingReactions: async (ref: { number: number }, fingerprints: Set<string>) => {
       asked.push(ref.number);
       const answer = byNumber[ref.number] ?? [];
       if (answer instanceof Error) throw answer;
-      return answer;
+      if (Array.isArray(answer)) return { reactions: answer, read: new Set(fingerprints) };
+      return { reactions: answer.reactions, read: new Set(answer.read) };
     },
     reactorCanWrite: async (_project: string, reactor: FindingReaction) => {
       permissionChecks.push(reactor.login);
@@ -212,5 +217,54 @@ describe("sweepReactions", () => {
     // Counts kept as last read.
     expect(await counts(2)).toEqual([["fp-gone", 2, 0, now.toISOString()]]);
     expect(await counts(3)).toEqual([["fp-ok", 1, 0, now.toISOString()]]);
+
+    // The failure is tried again once the retry wait has passed, not before.
+    const soon = new Date(now.getTime() + 30 * 60_000);
+    expect(await sweepReactions({ now: soon, forgeFor })).toEqual({ checked: 0, updated: 0, failed: 0 });
+    const later = new Date(now.getTime() + 2 * HOUR_MS);
+    expect(await sweepReactions({ now: later, forgeFor })).toEqual({ checked: 0, updated: 0, failed: 1 });
+  });
+
+  it("does not let changes that keep failing hold back the rest of the queue", async () => {
+    await finding(1, "fp-broken");
+    await finding(2, "fp-ok", { reactionsReadAt: new Date(now.getTime() - 2 * DAY_MS) });
+    const { forgeFor, asked } = stubForge({
+      1: new ForgeError(403, "Forbidden"),
+      2: [{ fingerprint: "fp-ok", reactions: [reaction("alice", true)] }],
+    });
+
+    // Unread first: the broken change takes the only slot.
+    expect(await sweepReactions({ now, forgeFor, batchSize: 1 })).toEqual({ checked: 0, updated: 0, failed: 1 });
+    const triedAt = await prisma.finding.findFirstOrThrow({ where: { number: 1 }, select: { reactionsTriedAt: true } });
+    expect(triedAt.reactionsTriedAt?.toISOString()).toBe(now.toISOString());
+    // Next pass it waits, and the other change is read.
+    const next = new Date(now.getTime() + 10 * 60_000);
+    expect(await sweepReactions({ now: next, forgeFor, batchSize: 1 })).toEqual({ checked: 1, updated: 1, failed: 0 });
+    expect(asked).toEqual([1, 2]);
+  });
+
+  it("keeps the counts of findings a capped read did not reach, but marks them read", async () => {
+    await finding(1, "fp-new");
+    await finding(1, "fp-old", { reactionsUp: 3 });
+    const { forgeFor } = stubForge({
+      1: { reactions: [{ fingerprint: "fp-new", reactions: [reaction("bob", false)] }], read: ["fp-new"] },
+    });
+
+    expect(await sweepReactions({ now, forgeFor })).toEqual({ checked: 1, updated: 1, failed: 0 });
+    expect(await counts(1)).toEqual([
+      ["fp-new", 0, 1, now.toISOString()],
+      ["fp-old", 3, 0, now.toISOString()],
+    ]);
+  });
+
+  it("stops between changes when asked to", async () => {
+    await finding(1, "fp-a");
+    await finding(2, "fp-b");
+    const { forgeFor, asked } = stubForge({});
+    let calls = 0;
+
+    const result = await sweepReactions({ now, forgeFor, shouldStop: () => calls++ > 0 });
+    expect(result.checked).toBe(1);
+    expect(asked).toHaveLength(1);
   });
 });

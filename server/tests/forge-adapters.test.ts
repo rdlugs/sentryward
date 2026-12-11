@@ -1371,17 +1371,63 @@ describe("listFindingReactions", () => {
     ]);
     const gh = new GitHubAdapter({ host: "github.com", token: async () => "tok", fetch: stub.fetch, selfLogin: "bot[bot]" });
 
-    expect(await gh.listFindingReactions({ project: "acme/web", number: 42 }, new Set([FP]))).toEqual([
+    expect(await gh.listFindingReactions({ project: "acme/web", number: 42 }, new Set([FP]))).toEqual({
+      reactions: [
+        {
+          fingerprint: FP,
+          reactions: [
+            { login: "alice", up: true, bot: false },
+            { login: "ci", up: true, bot: true },
+            { login: "bob", up: false, bot: false },
+          ],
+        },
+      ],
+      read: new Set([FP]),
+    });
+    expect(stub.calls).toHaveLength(2);
+  });
+
+  it("goes by the newest GitHub comment when a finding was posted more than once", async () => {
+    const stub = fetchStub([
       {
-        fingerprint: FP,
-        reactions: [
-          { login: "alice", up: true, bot: false },
-          { login: "ci", up: true, bot: true },
-          { login: "bob", up: false, bot: false },
+        url: /\/pulls\/42\/comments\?per_page=100$/,
+        body: [
+          { id: 1, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "+1": 2 } },
+          { id: 5, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "-1": 1 } },
+          { id: 2, body: marked(OTHER), user: { login: "bot[bot]" }, reactions: { "+1": 1 } },
+          // Reposted with no reactions yet: the older comment's no longer count.
+          { id: 6, body: marked(OTHER), user: { login: "bot[bot]" }, reactions: {} },
         ],
       },
+      { url: /\/pulls\/comments\/5\/reactions\?per_page=100$/, body: [{ content: "-1", user: { login: "bob", type: "User" } }] },
     ]);
+    const gh = new GitHubAdapter({ host: "github.com", token: async () => "tok", fetch: stub.fetch, selfLogin: "bot[bot]" });
+
+    expect(await gh.listFindingReactions({ project: "acme/web", number: 42 }, new Set([FP, OTHER]))).toEqual({
+      reactions: [{ fingerprint: FP, reactions: [{ login: "bob", up: false, bot: false }] }],
+      read: new Set([FP, OTHER]),
+    });
     expect(stub.calls).toHaveLength(2);
+  });
+
+  it("skips a GitHub comment deleted while its reactions are read, keeping the others", async () => {
+    const stub = fetchStub([
+      {
+        url: /\/pulls\/42\/comments\?per_page=100$/,
+        body: [
+          { id: 1, body: marked(FP), user: { login: "bot[bot]" }, reactions: { "+1": 1 } },
+          { id: 4, body: marked(OTHER), user: { login: "bot[bot]" }, reactions: { "+1": 1 } },
+        ],
+      },
+      { url: /\/pulls\/comments\/1\/reactions/, status: 404, body: { message: "Not Found" } },
+      { url: /\/pulls\/comments\/4\/reactions/, body: [{ content: "+1", user: { login: "alice", type: "User" } }] },
+    ]);
+    const gh = new GitHubAdapter({ host: "github.com", token: async () => "tok", fetch: stub.fetch, selfLogin: "bot[bot]" });
+
+    expect(await gh.listFindingReactions({ project: "acme/web", number: 42 }, new Set([FP, OTHER]))).toEqual({
+      reactions: [{ fingerprint: OTHER, reactions: [{ login: "alice", up: true, bot: false }] }],
+      read: new Set([FP, OTHER]),
+    });
   });
 
   it("skips GitHub comments with no 👍 or 👎 without a call", async () => {
@@ -1393,7 +1439,10 @@ describe("listFindingReactions", () => {
     ]);
     const gh = new GitHubAdapter({ host: "github.com", token: async () => "tok", fetch: stub.fetch, selfLogin: "bot[bot]" });
 
-    expect(await gh.listFindingReactions({ project: "acme/web", number: 42 }, new Set([FP]))).toEqual([]);
+    expect(await gh.listFindingReactions({ project: "acme/web", number: 42 }, new Set([FP]))).toEqual({
+      reactions: [],
+      read: new Set([FP]),
+    });
     expect(stub.calls).toHaveLength(1);
   });
 
@@ -1432,15 +1481,19 @@ describe("listFindingReactions", () => {
     ]);
     const gl = new GitLabAdapter({ host: "gitlab.acme.com", token: async () => "glpat", fetch: stub.fetch, selfLogin: "bot" });
 
-    expect(await gl.listFindingReactions({ project: "team/app", number: 7 }, new Set([FP, OTHER]))).toEqual([
-      {
-        fingerprint: FP,
-        reactions: [
-          { login: "alice", userId: 1, up: true, bot: false },
-          { login: "svc", userId: 2, up: false, bot: true },
-        ],
-      },
-    ]);
+    expect(await gl.listFindingReactions({ project: "team/app", number: 7 }, new Set([FP, OTHER]))).toEqual({
+      reactions: [
+        {
+          fingerprint: FP,
+          reactions: [
+            { login: "alice", userId: 1, up: true, bot: false },
+            { login: "svc", userId: 2, up: false, bot: true },
+          ],
+        },
+      ],
+      // Under the cap: OTHER, on someone else's discussion only, has none.
+      read: new Set([FP, OTHER]),
+    });
     // The tada's author is never looked up.
     expect(stub.calls.some((call) => /\/users\/3$/.test(call.url))).toBe(false);
   });
@@ -1457,12 +1510,38 @@ describe("listFindingReactions", () => {
     const gl = new GitLabAdapter({ host: "gitlab.acme.com", token: async () => "glpat", fetch: stub.fetch, selfLogin: "bot" });
     const wanted = new Set(discussions.map((_, i) => i.toString(16).padStart(16, "0")));
 
-    await gl.listFindingReactions({ project: "team/app", number: 7 }, wanted);
+    const answer = await gl.listFindingReactions({ project: "team/app", number: 7 }, wanted);
+    // Only the threads read are answered for; the older ten keep their counts.
+    expect(answer.read.size).toBe(50);
+    expect(answer.read.has((59).toString(16).padStart(16, "0"))).toBe(true);
+    expect(answer.read.has((9).toString(16).padStart(16, "0"))).toBe(false);
     const read = stub.calls.filter((call) => /award_emoji/.test(call.url)).map((call) => Number(/notes\/(\d+)\//.exec(call.url)![1]));
     expect(read).toHaveLength(50);
     // Newest first: the last discussion listed is read, the first ten are not.
     expect(read[0]).toBe(60);
     expect(read).not.toContain(10);
+  });
+
+  it("skips a GitLab note deleted while its awards are read, keeping the others", async () => {
+    const note = (id: number, body: string) => ({ id, body, system: false, author: { username: "bot" } });
+    const stub = fetchStub([
+      {
+        url: /\/merge_requests\/7\/discussions\?per_page=100$/,
+        body: [
+          { id: "d1", notes: [note(11, marked(FP))] },
+          { id: "d2", notes: [note(12, marked(OTHER))] },
+        ],
+      },
+      { url: /\/notes\/11\/award_emoji/, status: 404, body: { message: "404 Not found" } },
+      { url: /\/notes\/12\/award_emoji/, body: [{ name: "thumbsup", user: { id: 1, username: "alice" } }] },
+      { url: /\/users\/1$/, body: { bot: false } },
+    ]);
+    const gl = new GitLabAdapter({ host: "gitlab.acme.com", token: async () => "glpat", fetch: stub.fetch, selfLogin: "bot" });
+
+    expect(await gl.listFindingReactions({ project: "team/app", number: 7 }, new Set([FP, OTHER]))).toEqual({
+      reactions: [{ fingerprint: OTHER, reactions: [{ login: "alice", userId: 1, up: true, bot: false }] }],
+      read: new Set([FP, OTHER]),
+    });
   });
 
   it("counts GitLab developers and up as able to push", async () => {
