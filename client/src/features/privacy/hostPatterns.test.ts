@@ -46,7 +46,6 @@ describe("patternCovers", () => {
   })
 })
 
-
 describe("hostsOutsideInstance", () => {
   it("lists hosts no instance pattern covers", () => {
     expect(hostsOutsideInstance(["*.internal", "llm.example.com:8080"], ["a.internal", "llm.example.com", "x.lan"])).toEqual([

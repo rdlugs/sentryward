@@ -31,7 +31,7 @@ import { useUnsavedChanges } from "@/hooks/use-unsaved-changes"
 import { LLM_PROVIDERS } from "@/features/llm-connections/providers"
 import { plural } from "@/lib/plural"
 import { PROVIDER_OPTIONS, type InstanceSettings, type PolicyLayer, type PolicyStale } from "./api"
-import { hostsOutsideInstance } from "./hostPatterns"
+import { hostsOutsideInstance, normalizeHostPattern } from "./hostPatterns"
 
 // Days are typed as text so an empty box can mean "no limit".
 const daysField = z
@@ -225,7 +225,9 @@ export function PrivacyPolicyForm(props: {
     if (tooLong) {
       form.setError("retentionDays", { message: `Must be at most ${plural(instanceRetention, "day")} (the instance limit)` })
     }
-    const outsideHosts = hostsOutsideInstance(instanceHosts, values.allowedHosts)
+    // Normalized and deduplicated as the server stores them, so the message
+    // reads exactly as the server's would.
+    const outsideHosts = [...new Set(hostsOutsideInstance(instanceHosts, values.allowedHosts).map(normalizeHostPattern))]
     if (outsideHosts.length) {
       form.setError("allowedHosts", { message: `Not allowed on this instance: ${outsideHosts.join(", ")}` })
     }

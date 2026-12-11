@@ -66,7 +66,23 @@ const PERIOD_OPTIONS = [
   { value: CUSTOM, label: "Custom range" },
 ]
 
-const EXPORT_CAP = 100_000
+// Rounded down to the minute so the list's query key holds still between
+// renders; computed again for each export so the file covers the period its
+// label names, however long the tab has been open.
+function presetStart(preset: PeriodPreset, now = Date.now()): string {
+  const start = now - PERIOD_PRESETS[preset] * 3_600_000
+  return new Date(start - (start % 60_000)).toISOString()
+}
+
+// A date input's YYYY-MM-DD, read as a day in the viewer's time zone (a string
+// without a zone parses as local time), so the range is the days they picked.
+function localDayStart(day: string): string {
+  return new Date(`${day}T00:00:00`).toISOString()
+}
+
+function localDayEnd(day: string): string {
+  return new Date(`${day}T23:59:59.999`).toISOString()
+}
 
 const tokens = new Intl.NumberFormat()
 
@@ -78,26 +94,39 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
   const [purpose, setPurpose] = useState(ALL)
   const [outcome, setOutcome] = useState(ALL)
   const [period, setPeriod] = useState(ALL)
-  // Fixed when the preset is picked: computing it per render would change the
-  // query key on every render.
-  const [presetFrom, setPresetFrom] = useState<string>()
-  // Bare YYYY-MM-DD, which the server reads as UTC days (a bare `to` includes
-  // the whole day).
+  // YYYY-MM-DD from the date inputs, sent as local day boundaries.
   const [customFrom, setCustomFrom] = useState("")
   const [customTo, setCustomTo] = useState("")
+  // A From after To is applied in order rather than matching nothing.
+  const [rangeStart, rangeEnd] =
+    customFrom && customTo && customFrom > customTo ? [customTo, customFrom] : [customFrom, customTo]
   const [query, setQuery] = useState("")
   const [exporting, setExporting] = useState(false)
   const q = useDebounced(query.trim())
 
-  const filters: AuditQuery = {
-    provider: provider === ALL ? undefined : (provider as LlmProvider),
-    purpose: purpose === ALL ? undefined : (purpose as AuditPurpose),
-    outcome: outcome === ALL ? undefined : (outcome as "ok" | "failed"),
-    from: period === CUSTOM ? customFrom || undefined : period === ALL ? undefined : presetFrom,
-    to: period === CUSTOM ? customTo || undefined : undefined,
-    q: q || undefined,
+  function buildFilters(): AuditQuery {
+    let from: string | undefined
+    let to: string | undefined
+    if (period === CUSTOM) {
+      from = rangeStart ? localDayStart(rangeStart) : undefined
+      to = rangeEnd ? localDayEnd(rangeEnd) : undefined
+    } else if (period in PERIOD_PRESETS) {
+      from = presetStart(period as PeriodPreset)
+    }
+    return {
+      provider: provider === ALL ? undefined : (provider as LlmProvider),
+      purpose: purpose === ALL ? undefined : (purpose as AuditPurpose),
+      outcome: outcome === ALL ? undefined : (outcome as "ok" | "failed"),
+      from,
+      to,
+      q: q || undefined,
+    }
   }
-  const { data, isPending, isError } = useAuditLog(scope, { ...filters, page: pagination.page, limit: pagination.size })
+  const { data, isPending, isError } = useAuditLog(scope, {
+    ...buildFilters(),
+    page: pagination.page,
+    limit: pagination.size,
+  })
 
   // A page past the end falls back to the last real page.
   const lastPage = data ? Math.max(1, Math.ceil(data.total / pagination.size)) : 1
@@ -113,27 +142,25 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
     }
   }
 
-  function choosePeriod(value: string) {
-    if (value in PERIOD_PRESETS) {
-      setPresetFrom(new Date(Date.now() - PERIOD_PRESETS[value as PeriodPreset] * 3_600_000).toISOString())
-    }
-    filterBy(setPeriod)(value)
+  // Clears the custom dates too, so choosing "Custom range" again starts empty.
+  function clearPeriod() {
+    filterBy(setPeriod)(ALL)
+    setCustomFrom("")
+    setCustomTo("")
   }
 
   function clearFilters() {
     filterBy(setProvider)(ALL)
     setPurpose(ALL)
     setOutcome(ALL)
-    setPeriod(ALL)
-    setCustomFrom("")
-    setCustomTo("")
+    clearPeriod()
   }
 
   function periodLabel() {
     if (period !== CUSTOM) return selectedLabel(period, PERIOD_OPTIONS)
-    if (customFrom && customTo) return `${customFrom} to ${customTo}`
-    if (customFrom) return `from ${customFrom}`
-    if (customTo) return `until ${customTo}`
+    if (rangeStart && rangeEnd) return `${rangeStart} to ${rangeEnd}`
+    if (rangeStart) return `from ${rangeStart}`
+    if (rangeEnd) return `until ${rangeEnd}`
     return null
   }
 
@@ -141,9 +168,11 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
     setExporting(true)
     const stamp = localDateStamp()
     let truncated = false
+    let limit: number | null = null
     await downloadFile(
-      fetchAuditExport(scope, filters, format).then((result) => {
+      fetchAuditExport(scope, buildFilters(), format).then((result) => {
         truncated = result.truncated
+        limit = result.limit
         return result.text
       }),
       `sentryward-audit-${stamp}.${format}`,
@@ -152,9 +181,8 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
     )
     // The file holds the newest rows only; without this it looks complete.
     if (truncated) {
-      toast.warning(
-        `Export limited to the newest ${tokens.format(EXPORT_CAP)} requests. Narrow the filters to export the rest.`,
-      )
+      const newest = limit === null ? "newest" : `newest ${tokens.format(limit)}`
+      toast.warning(`Export limited to the ${newest} requests. Narrow the filters to export the rest.`)
     }
     setExporting(false)
   }
@@ -163,7 +191,7 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
     { label: "Provider", value: selectedLabel(provider, PROVIDER_OPTIONS), onRemove: () => filterBy(setProvider)(ALL) },
     { label: "Purpose", value: selectedLabel(purpose, PURPOSE_OPTIONS), onRemove: () => filterBy(setPurpose)(ALL) },
     { label: "Outcome", value: selectedLabel(outcome, OUTCOME_OPTIONS), onRemove: () => filterBy(setOutcome)(ALL) },
-    { label: "Period", value: periodLabel(), onRemove: () => choosePeriod(ALL) },
+    { label: "Period", value: periodLabel(), onRemove: clearPeriod },
   ].filter((filter): filter is ActiveFilter => filter.value !== null)
 
   const instance = scope === "instance"
@@ -215,7 +243,7 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
             label="Period"
             allLabel="Any time"
             value={period}
-            onValueChange={choosePeriod}
+            onValueChange={filterBy(setPeriod)}
             options={PERIOD_OPTIONS}
           />
           {period === CUSTOM && (

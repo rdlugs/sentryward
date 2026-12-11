@@ -72,7 +72,8 @@ export interface AuditQuery {
   provider?: LlmProvider
   purpose?: AuditPurpose
   outcome?: "ok" | "failed"
-  // An ISO timestamp, or a bare YYYY-MM-DD (a UTC day; a bare `to` includes the whole day).
+  // ISO timestamps (the form sends local day boundaries). The server also takes
+  // a bare YYYY-MM-DD as a UTC day, a bare `to` including the whole day.
   from?: string
   to?: string
   q?: string
@@ -155,6 +156,9 @@ export interface AuditExport {
   text: string
   // The server stopped at its row cap (X-Truncated), keeping the newest rows.
   truncated: boolean
+  // That cap (X-Export-Limit), so the warning names the server's number; null
+  // when the server does not send it.
+  limit: number | null
 }
 
 // Raw text rather than api(): the export is a file, not JSON to parse.
@@ -169,5 +173,10 @@ export async function fetchAuditExport(
     headers: workspaceHeaders(),
   })
   if (!res.ok) throw new Error("Could not export the audit log")
-  return { text: await res.text(), truncated: res.headers.get("X-Truncated") === "true" }
+  const limit = Number(res.headers.get("X-Export-Limit"))
+  return {
+    text: await res.text(),
+    truncated: res.headers.get("X-Truncated") === "true",
+    limit: Number.isInteger(limit) && limit > 0 ? limit : null,
+  }
 }

@@ -97,7 +97,12 @@ export function TagInput(props: {
               aria-label={`Remove ${tag}`}
               onClick={() => onChange(value.filter((other) => other !== tag))}
               disabled={disabled}
-              className="rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+              className={cn(
+                "rounded-full p-0.5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                reason
+                  ? "text-destructive/70 hover:bg-destructive/10 hover:text-destructive"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
             >
               <X className="size-3" />
             </button>
