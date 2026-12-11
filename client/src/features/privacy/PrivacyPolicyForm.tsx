@@ -31,6 +31,7 @@ import { useUnsavedChanges } from "@/hooks/use-unsaved-changes"
 import { LLM_PROVIDERS } from "@/features/llm-connections/providers"
 import { plural } from "@/lib/plural"
 import { PROVIDER_OPTIONS, type InstanceSettings, type PolicyLayer, type PolicyStale } from "./api"
+import { hostsOutsideInstance } from "./hostPatterns"
 
 // Days are typed as text so an empty box can mean "no limit".
 const daysField = z
@@ -218,11 +219,17 @@ export function PrivacyPolicyForm(props: {
 
   async function onSubmit(values: PolicyInput) {
     const retentionDays = toDays(values.retentionDays)
-    // Caught here so the field shows it without a round trip; the server checks too.
-    if (instanceRetention !== null && retentionDays !== null && retentionDays > instanceRetention) {
+    // Caught here so the fields show it without a round trip, both at once; the
+    // server checks too, with the same wording for hosts.
+    const tooLong = instanceRetention !== null && retentionDays !== null && retentionDays > instanceRetention
+    if (tooLong) {
       form.setError("retentionDays", { message: `Must be at most ${plural(instanceRetention, "day")} (the instance limit)` })
-      return
     }
+    const outsideHosts = hostsOutsideInstance(instanceHosts, values.allowedHosts)
+    if (outsideHosts.length) {
+      form.setError("allowedHosts", { message: `Not allowed on this instance: ${outsideHosts.join(", ")}` })
+    }
+    if (tooLong || outsideHosts.length) return
     try {
       await props.onSave({
         allowedProviders: values.allowedProviders,
@@ -389,6 +396,9 @@ export function PrivacyPolicyForm(props: {
                     id={`${scope}-hosts`}
                     value={field.value}
                     onChange={field.onChange}
+                    flagged={(host) =>
+                      hostsOutsideInstance(instanceHosts, [host]).length ? "Not allowed by instance" : undefined
+                    }
                     disabled={readOnly}
                     placeholder="e.g. ollama.internal:11434, *.example.com, then Enter"
                     aria-invalid={fieldState.invalid}

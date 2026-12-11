@@ -72,6 +72,9 @@ export interface AuditQuery {
   provider?: LlmProvider
   purpose?: AuditPurpose
   outcome?: "ok" | "failed"
+  // An ISO timestamp, or a bare YYYY-MM-DD (a UTC day; a bare `to` includes the whole day).
+  from?: string
+  to?: string
   q?: string
   page?: number
   limit?: number
@@ -102,7 +105,7 @@ const AUDIT_PATH: Record<AuditScope, string> = { workspace: "/privacy/audit-log"
 // stay predictable.
 function auditSearch(params: AuditQuery & { format?: "csv" | "json" }) {
   const search = new URLSearchParams()
-  for (const key of ["provider", "purpose", "outcome", "q", "page", "limit", "format"] as const) {
+  for (const key of ["provider", "purpose", "outcome", "from", "to", "q", "page", "limit", "format"] as const) {
     if (params[key]) search.set(key, String(params[key]))
   }
   return search.toString()
@@ -148,13 +151,23 @@ export function useAuditLog(scope: AuditScope, params: AuditQuery) {
   })
 }
 
+export interface AuditExport {
+  text: string
+  // The server stopped at its row cap (X-Truncated), keeping the newest rows.
+  truncated: boolean
+}
+
 // Raw text rather than api(): the export is a file, not JSON to parse.
-export async function fetchAuditExport(scope: AuditScope, params: AuditQuery, format: "csv" | "json"): Promise<string> {
+export async function fetchAuditExport(
+  scope: AuditScope,
+  params: AuditQuery,
+  format: "csv" | "json",
+): Promise<AuditExport> {
   const { page: _page, limit: _limit, ...filters } = params
   const res = await fetch(`/api${AUDIT_PATH[scope]}/export?${auditSearch({ ...filters, format })}`, {
     credentials: "include",
     headers: workspaceHeaders(),
   })
   if (!res.ok) throw new Error("Could not export the audit log")
-  return res.text()
+  return { text: await res.text(), truncated: res.headers.get("X-Truncated") === "true" }
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { Download, Loader2 } from "lucide-react"
+import { toast } from "sonner"
 import {
   ActiveFilterChips,
   FilterPopover,
@@ -12,6 +13,8 @@ import {
 import { TablePagination } from "@/components/TablePagination"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import {
   DropdownMenu,
@@ -50,6 +53,21 @@ const OUTCOME_OPTIONS = [
   { value: "failed", label: "Failed" },
 ]
 
+// Presets cover most audits without a date picker; a custom range splits an
+// export past the server's row cap.
+const PERIOD_PRESETS = { "24h": 24, "7d": 7 * 24, "30d": 30 * 24 } as const
+type PeriodPreset = keyof typeof PERIOD_PRESETS
+const CUSTOM = "custom"
+
+const PERIOD_OPTIONS = [
+  { value: "24h", label: "Last 24 hours" },
+  { value: "7d", label: "Last 7 days" },
+  { value: "30d", label: "Last 30 days" },
+  { value: CUSTOM, label: "Custom range" },
+]
+
+const EXPORT_CAP = 100_000
+
 const tokens = new Intl.NumberFormat()
 
 // Outbound model requests: where each went and what it cost, never what was
@@ -59,6 +77,14 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
   const [provider, setProvider] = useState(ALL)
   const [purpose, setPurpose] = useState(ALL)
   const [outcome, setOutcome] = useState(ALL)
+  const [period, setPeriod] = useState(ALL)
+  // Fixed when the preset is picked: computing it per render would change the
+  // query key on every render.
+  const [presetFrom, setPresetFrom] = useState<string>()
+  // Bare YYYY-MM-DD, which the server reads as UTC days (a bare `to` includes
+  // the whole day).
+  const [customFrom, setCustomFrom] = useState("")
+  const [customTo, setCustomTo] = useState("")
   const [query, setQuery] = useState("")
   const [exporting, setExporting] = useState(false)
   const q = useDebounced(query.trim())
@@ -67,6 +93,8 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
     provider: provider === ALL ? undefined : (provider as LlmProvider),
     purpose: purpose === ALL ? undefined : (purpose as AuditPurpose),
     outcome: outcome === ALL ? undefined : (outcome as "ok" | "failed"),
+    from: period === CUSTOM ? customFrom || undefined : period === ALL ? undefined : presetFrom,
+    to: period === CUSTOM ? customTo || undefined : undefined,
     q: q || undefined,
   }
   const { data, isPending, isError } = useAuditLog(scope, { ...filters, page: pagination.page, limit: pagination.size })
@@ -85,21 +113,49 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
     }
   }
 
+  function choosePeriod(value: string) {
+    if (value in PERIOD_PRESETS) {
+      setPresetFrom(new Date(Date.now() - PERIOD_PRESETS[value as PeriodPreset] * 3_600_000).toISOString())
+    }
+    filterBy(setPeriod)(value)
+  }
+
   function clearFilters() {
     filterBy(setProvider)(ALL)
     setPurpose(ALL)
     setOutcome(ALL)
+    setPeriod(ALL)
+    setCustomFrom("")
+    setCustomTo("")
+  }
+
+  function periodLabel() {
+    if (period !== CUSTOM) return selectedLabel(period, PERIOD_OPTIONS)
+    if (customFrom && customTo) return `${customFrom} to ${customTo}`
+    if (customFrom) return `from ${customFrom}`
+    if (customTo) return `until ${customTo}`
+    return null
   }
 
   async function exportAs(format: "csv" | "json") {
     setExporting(true)
     const stamp = localDateStamp()
+    let truncated = false
     await downloadFile(
-      fetchAuditExport(scope, filters, format),
+      fetchAuditExport(scope, filters, format).then((result) => {
+        truncated = result.truncated
+        return result.text
+      }),
       `sentryward-audit-${stamp}.${format}`,
       "Audit log",
       format === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8",
     )
+    // The file holds the newest rows only; without this it looks complete.
+    if (truncated) {
+      toast.warning(
+        `Export limited to the newest ${tokens.format(EXPORT_CAP)} requests. Narrow the filters to export the rest.`,
+      )
+    }
     setExporting(false)
   }
 
@@ -107,6 +163,7 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
     { label: "Provider", value: selectedLabel(provider, PROVIDER_OPTIONS), onRemove: () => filterBy(setProvider)(ALL) },
     { label: "Purpose", value: selectedLabel(purpose, PURPOSE_OPTIONS), onRemove: () => filterBy(setPurpose)(ALL) },
     { label: "Outcome", value: selectedLabel(outcome, OUTCOME_OPTIONS), onRemove: () => filterBy(setOutcome)(ALL) },
+    { label: "Period", value: periodLabel(), onRemove: () => choosePeriod(ALL) },
   ].filter((filter): filter is ActiveFilter => filter.value !== null)
 
   const instance = scope === "instance"
@@ -153,6 +210,42 @@ export function AuditLogTable({ scope }: { scope: AuditScope }) {
             onValueChange={filterBy(setOutcome)}
             options={OUTCOME_OPTIONS}
           />
+          <FilterSelect
+            id="audit-period"
+            label="Period"
+            allLabel="Any time"
+            value={period}
+            onValueChange={choosePeriod}
+            options={PERIOD_OPTIONS}
+          />
+          {period === CUSTOM && (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="audit-from" className="text-muted-foreground">
+                  From
+                </Label>
+                <Input
+                  id="audit-from"
+                  type="date"
+                  value={customFrom}
+                  max={customTo || undefined}
+                  onChange={(event) => filterBy(setCustomFrom)(event.target.value)}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="audit-to" className="text-muted-foreground">
+                  To
+                </Label>
+                <Input
+                  id="audit-to"
+                  type="date"
+                  value={customTo}
+                  min={customFrom || undefined}
+                  onChange={(event) => filterBy(setCustomTo)(event.target.value)}
+                />
+              </div>
+            </div>
+          )}
         </FilterPopover>
         <SearchInput label="Search the audit log" value={query} onChange={filterBy(setQuery)} />
       </FilterToolbar>
