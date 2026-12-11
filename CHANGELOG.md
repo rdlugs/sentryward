@@ -28,8 +28,29 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   review page's sidebar. Reviews stored before the setting existed still
   allow an incremental review on the next push. The forge
   adapters gain `fileCommits`, `blameLines` and `mergeBase`.
+- Audit log period filter (#351): the **Audit log** tab (workspace and
+  instance) gains a **Period** filter, with last 24 hours, 7 days and 30
+  days, or a custom range of days in the viewer's time zone (both days
+  included whole; a range entered backwards is applied in order, and a day
+  the date input cannot hold yet, such as a 5-digit year, is left out). It is
+  shown as a filter chip (removing it clears the custom dates) and sent to
+  both the list and the export, so an export past the 100,000-row cap can
+  be split by date. A preset counts back from when the list loads (to the
+  minute) or the export runs, not from when it was picked.
+- The workspace privacy form flags allowed hosts that no instance pattern
+  covers (#354), with a destructive tag style titled "Not allowed by
+  instance", and refuses the save before sending with the server's message
+  (`Not allowed on this instance: ...`, hosts listed normalized as the server
+  stores them). The client copy of the host pattern
+  matching shares the server's test cases; the server check stays
+  authoritative.
 
 ### Fixed
+
+- An audit log export capped at 100,000 rows no longer looks complete
+  (#350): when the server sets `X-Truncated`, the page warns that only the
+  newest requests were exported, naming the cap from the new
+  `X-Export-Limit` header, and that narrower filters export the rest.
 
 - Privacy policy after the instance narrows it (#347, #349): a workspace's
   saved providers, hosts or retention that a later instance policy no longer

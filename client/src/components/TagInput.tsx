@@ -22,6 +22,9 @@ export function TagInput(props: {
   id?: string
   value: string[]
   onChange: (value: string[]) => void
+  // A reason to mark a tag as not accepted (destructive style, with the reason
+  // as its title and for screen readers), or undefined for a normal tag.
+  flagged?: (tag: string) => string | undefined
   placeholder?: string
   disabled?: boolean
   "aria-label"?: string
@@ -78,20 +81,34 @@ export function TagInput(props: {
         disabled && "cursor-not-allowed opacity-50",
       )}
     >
-      {value.map((tag) => (
-        <Badge key={tag} variant="secondary" className="h-6 max-w-full gap-0.5 pr-0.5">
-          <span className="truncate">{tag}</span>
-          <button
-            type="button"
-            aria-label={`Remove ${tag}`}
-            onClick={() => onChange(value.filter((other) => other !== tag))}
-            disabled={disabled}
-            className="rounded-full p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+      {value.map((tag) => {
+        const reason = props.flagged?.(tag)
+        return (
+          <Badge
+            key={tag}
+            variant={reason ? "destructive" : "secondary"}
+            title={reason}
+            className="h-6 max-w-full gap-0.5 pr-0.5"
           >
-            <X className="size-3" />
-          </button>
-        </Badge>
-      ))}
+            <span className="truncate">{tag}</span>
+            {reason && <span className="sr-only"> ({reason})</span>}
+            <button
+              type="button"
+              aria-label={`Remove ${tag}`}
+              onClick={() => onChange(value.filter((other) => other !== tag))}
+              disabled={disabled}
+              className={cn(
+                "rounded-full p-0.5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                reason
+                  ? "text-destructive/70 hover:bg-destructive/10 hover:text-destructive"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              <X className="size-3" />
+            </button>
+          </Badge>
+        )
+      })}
       <input
         id={props.id}
         value={draft}

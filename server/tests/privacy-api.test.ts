@@ -299,6 +299,9 @@ describe("audit log", () => {
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toContain("text/csv");
     expect(res.headers["content-disposition"]).toMatch(/attachment; filename="sentryward-audit-\d{4}-\d{2}-\d{2}\.csv"/);
+    // The cap always rides along for the client's warning; X-Truncated only past it.
+    expect(res.headers["x-export-limit"]).toBe("100000");
+    expect(res.headers["x-truncated"]).toBeUndefined();
     const [header, row] = res.text.trim().split("\r\n");
     expect(header).toBe(
       "time,workspace,repository,change,job_id,reply_id,user_id,purpose,provider,host,model," +

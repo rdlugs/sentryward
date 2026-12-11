@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
-import { screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { App } from "@/App"
 import { jsonResponse, renderWithProviders } from "@/test/renderWithProviders"
@@ -168,6 +168,35 @@ describe("Privacy page", () => {
     expect(within(list).getAllByText("Blocked by instance")).toHaveLength(2)
   })
 
+  it("flags hosts the instance does not cover and refuses them without a request", async () => {
+    const instance = { ...OPEN, allowedHosts: ["*.internal"] }
+    const spy = mockApi({
+      "GET /api/privacy": { ...PRIVACY, instance, effective: { ...PRIVACY.effective, allowedProviders: null } },
+      "PUT /api/privacy": () => jsonResponse(200, { ...PRIVACY, instance, workspace: { ...OPEN, allowedHosts: ["a.internal"] } }),
+    })
+    renderWithProviders(<App />, { route: "/privacy" })
+
+    // Typed in capitals: the message names it as the server stores it.
+    await userEvent.type(await screen.findByLabelText("Allowed hosts"), "a.internal{Enter}X.LAN{Enter}")
+    expect(screen.getByText("X.LAN").closest("[data-slot=badge]")).toHaveAttribute("title", "Not allowed by instance")
+    expect(screen.getByText("a.internal").closest("[data-slot=badge]")).not.toHaveAttribute("title")
+
+    await userEvent.click(screen.getByRole("button", { name: "Save privacy settings" }))
+    expect(await screen.findByText("Not allowed on this instance: x.lan")).toBeInTheDocument()
+    expect(spy.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false)
+
+    // Revalidating on an unrelated edit keeps the message while the host stays.
+    await userEvent.type(screen.getByLabelText("Allowed hosts"), "b.internal{Enter}")
+    expect(screen.getByText("Not allowed on this instance: x.lan")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "Remove b.internal" }))
+
+    // A covered host alone saves.
+    await userEvent.click(screen.getByRole("button", { name: "Remove X.LAN" }))
+    await userEvent.click(screen.getByRole("button", { name: "Save privacy settings" }))
+    await waitFor(() => expect(spy.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true))
+    expect(bodyOf(spy, "/api/privacy", "PUT").allowedHosts).toEqual(["a.internal"])
+  })
+
   it("fills retention from presets and resets unsaved changes", async () => {
     mockApi({ "GET /api/privacy": PRIVACY })
     renderWithProviders(<App />, { route: "/privacy" })
@@ -215,6 +244,144 @@ describe("Privacy page", () => {
     await waitFor(() =>
       expect(spy.mock.calls.some(([url]) => String(url) === "/api/privacy/audit-log/export?format=csv")).toBe(true),
     )
+  })
+
+  it("warns when the export stopped at the server's row cap", async () => {
+    mockApi({
+      "GET /api/privacy": PRIVACY,
+      "GET /api/privacy/audit-log": AUDIT,
+      "GET /api/privacy/audit-log/export": () =>
+        new Response("time,workspace\r\n", {
+          status: 200,
+          headers: { "X-Truncated": "true", "X-Export-Limit": "100000" },
+        }),
+    })
+    renderWithProviders(<App />, { route: "/privacy?tab=audit" })
+
+    await screen.findByText("anthropic/claude-sonnet-4-5")
+    await userEvent.click(screen.getByRole("button", { name: "Export" }))
+    await userEvent.click(await screen.findByRole("menuitem", { name: "CSV" }))
+
+    expect(
+      await screen.findByText("Export limited to the newest 100,000 requests. Narrow the filters to export the rest."),
+    ).toBeInTheDocument()
+  })
+
+  it("filters the audit log and its export by period", async () => {
+    const spy = mockApi({
+      "GET /api/privacy": PRIVACY,
+      "GET /api/privacy/audit-log": AUDIT,
+      "GET /api/privacy/audit-log/export": () => new Response("time,workspace\r\n", { status: 200 }),
+    })
+    const urls = () => spy.mock.calls.map(([url]) => String(url))
+    renderWithProviders(<App />, { route: "/privacy?tab=audit" })
+
+    await screen.findByText("anthropic/claude-sonnet-4-5")
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }))
+    await userEvent.click(screen.getByRole("combobox", { name: "Period" }))
+    await userEvent.click(await screen.findByRole("option", { name: "Last 7 days" }))
+
+    expect(await screen.findByRole("button", { name: "Remove Period filter" })).toBeInTheDocument()
+    expect(screen.getByText("Last 7 days", { selector: "span.font-normal" })).toBeInTheDocument()
+    await waitFor(() => expect(urls().some((url) => /^\/api\/privacy\/audit-log\?from=[^&]+Z&page=1&limit=/.test(url))).toBe(true))
+
+    await userEvent.click(screen.getByRole("combobox", { name: "Period" }))
+    await userEvent.click(await screen.findByRole("option", { name: "Custom range" }))
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-01" } })
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-30" } })
+
+    // Local day boundaries, so the range is the days picked in the viewer's zone.
+    const range = new URLSearchParams({
+      from: new Date("2026-11-01T00:00:00").toISOString(),
+      to: new Date("2026-11-30T23:59:59.999").toISOString(),
+    }).toString()
+    expect(await screen.findByText("2026-11-01 to 2026-11-30")).toBeInTheDocument()
+    await waitFor(() => expect(urls()).toContain(`/api/privacy/audit-log?${range}&page=1&limit=10`))
+
+    await userEvent.keyboard("{Escape}")
+    await userEvent.click(screen.getByRole("button", { name: "Export" }))
+    await userEvent.click(await screen.findByRole("menuitem", { name: "CSV" }))
+    await waitFor(() => expect(urls()).toContain(`/api/privacy/audit-log/export?${range}&format=csv`))
+  })
+
+  it("leaves out a custom day the date input cannot parse yet", async () => {
+    const spy = mockApi({ "GET /api/privacy": PRIVACY, "GET /api/privacy/audit-log": AUDIT })
+    const urls = () => spy.mock.calls.map(([url]) => String(url))
+    renderWithProviders(<App />, { route: "/privacy?tab=audit" })
+
+    await screen.findByText("anthropic/claude-sonnet-4-5")
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }))
+    await userEvent.click(screen.getByRole("combobox", { name: "Period" }))
+    await userEvent.click(await screen.findByRole("option", { name: "Custom range" }))
+    // Chrome lets the year take up to 6 digits while it is typed.
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "20261-11-01" } })
+    expect(screen.getByLabelText("From")).toHaveValue("20261-11-01")
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-30" } })
+
+    const to = new URLSearchParams({ to: new Date("2026-11-30T23:59:59.999").toISOString() }).toString()
+    expect(await screen.findByText("until 2026-11-30")).toBeInTheDocument()
+    await waitFor(() => expect(urls()).toContain(`/api/privacy/audit-log?${to}&page=1&limit=10`))
+  })
+
+  it("applies a reversed custom range in order and clears it with its chip", async () => {
+    const spy = mockApi({ "GET /api/privacy": PRIVACY, "GET /api/privacy/audit-log": AUDIT })
+    const urls = () => spy.mock.calls.map(([url]) => String(url))
+    renderWithProviders(<App />, { route: "/privacy?tab=audit" })
+
+    await screen.findByText("anthropic/claude-sonnet-4-5")
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }))
+    await userEvent.click(screen.getByRole("combobox", { name: "Period" }))
+    await userEvent.click(await screen.findByRole("option", { name: "Custom range" }))
+    fireEvent.change(screen.getByLabelText("To"), { target: { value: "2026-11-01" } })
+    fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-11-30" } })
+
+    const range = new URLSearchParams({
+      from: new Date("2026-11-01T00:00:00").toISOString(),
+      to: new Date("2026-11-30T23:59:59.999").toISOString(),
+    }).toString()
+    expect(await screen.findByText("2026-11-01 to 2026-11-30")).toBeInTheDocument()
+    await waitFor(() => expect(urls()).toContain(`/api/privacy/audit-log?${range}&page=1&limit=10`))
+
+    await userEvent.keyboard("{Escape}")
+    await userEvent.click(screen.getByRole("button", { name: "Remove Period filter" }))
+    expect(screen.queryByText("2026-11-01 to 2026-11-30")).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }))
+    await userEvent.click(screen.getByRole("combobox", { name: "Period" }))
+    await userEvent.click(await screen.findByRole("option", { name: "Custom range" }))
+    expect(screen.getByLabelText("From")).toHaveValue("")
+    expect(screen.getByLabelText("To")).toHaveValue("")
+  })
+
+  it("exports a preset period counted from the export, not from when it was picked", async () => {
+    const picked = Date.parse("2026-12-11T09:00:30Z")
+    const now = vi.spyOn(Date, "now").mockReturnValue(picked)
+    try {
+      const spy = mockApi({
+        "GET /api/privacy": PRIVACY,
+        "GET /api/privacy/audit-log": AUDIT,
+        "GET /api/privacy/audit-log/export": () => new Response("time,workspace\r\n", { status: 200 }),
+      })
+      const urls = () => spy.mock.calls.map(([url]) => String(url))
+      renderWithProviders(<App />, { route: "/privacy?tab=audit" })
+
+      await screen.findByText("anthropic/claude-sonnet-4-5")
+      await userEvent.click(screen.getByRole("button", { name: "Filters" }))
+      await userEvent.click(screen.getByRole("combobox", { name: "Period" }))
+      await userEvent.click(await screen.findByRole("option", { name: "Last 24 hours" }))
+      // Rounded down to the minute so the list's query key holds still.
+      await waitFor(() => expect(urls()).toContain("/api/privacy/audit-log?from=2026-12-10T09%3A00%3A00.000Z&page=1&limit=10"))
+
+      now.mockReturnValue(picked + 2 * 3_600_000)
+      await userEvent.keyboard("{Escape}")
+      await userEvent.click(screen.getByRole("button", { name: "Export" }))
+      await userEvent.click(await screen.findByRole("menuitem", { name: "CSV" }))
+      await waitFor(() =>
+        expect(urls()).toContain("/api/privacy/audit-log/export?from=2026-12-10T11%3A00%3A00.000Z&format=csv"),
+      )
+    } finally {
+      now.mockRestore()
+    }
   })
 
   it("opens the audit log tab from the URL", async () => {

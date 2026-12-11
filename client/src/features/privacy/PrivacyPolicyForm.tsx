@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, type ReactNode } from "react"
-import { Controller, useForm, type Control, type DeepPartial } from "react-hook-form"
+import { Controller, useForm, type Control, type DeepPartial, type FieldErrors, type Resolver } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { Loader2, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react"
 import { toast } from "sonner"
@@ -31,6 +31,7 @@ import { useUnsavedChanges } from "@/hooks/use-unsaved-changes"
 import { LLM_PROVIDERS } from "@/features/llm-connections/providers"
 import { plural } from "@/lib/plural"
 import { PROVIDER_OPTIONS, type InstanceSettings, type PolicyLayer, type PolicyStale } from "./api"
+import { hostsOutsideInstance, normalizeHostPattern } from "./hostPatterns"
 
 // Days are typed as text so an empty box can mean "no limit".
 const daysField = z
@@ -54,6 +55,43 @@ const RETENTION_PRESETS = [30, 90, 365]
 
 const toText = (days: number | null | undefined) => (days == null ? "" : String(days))
 const toDays = (text: string) => (text.trim() === "" ? null : Number(text))
+
+// What the instance allows, read by the resolver on every validation.
+interface InstanceLimits {
+  instanceHosts: string[]
+  instanceRetention: number | null
+}
+
+const schemaResolver = zodResolver(policySchema)
+
+// The instance checks run in the resolver rather than onSubmit so that, after a
+// refused save, revalidating on each edit keeps their messages in step with the
+// values: an error set by hand would be cleared by the next schema pass while
+// the value is still refused. Caught here so both fields show it at once
+// without a round trip; the server checks too, with the same wording for hosts.
+const policyResolver: Resolver<PolicyInput, InstanceLimits> = async (values, context, options) => {
+  const result = await schemaResolver(values, context, options)
+  const errors: FieldErrors<PolicyInput> = { ...result.errors }
+  const limits = context ?? { instanceHosts: [], instanceRetention: null }
+  const retentionDays = toDays(values.retentionDays)
+  if (!errors.retentionDays && limits.instanceRetention !== null && retentionDays !== null) {
+    if (retentionDays > limits.instanceRetention) {
+      errors.retentionDays = {
+        type: "instance",
+        message: `Must be at most ${plural(limits.instanceRetention, "day")} (the instance limit)`,
+      }
+    }
+  }
+  // Normalized and deduplicated as the server stores them, so the message
+  // reads exactly as the server's would.
+  const outsideHosts = [
+    ...new Set(hostsOutsideInstance(limits.instanceHosts, values.allowedHosts).map(normalizeHostPattern)),
+  ]
+  if (!errors.allowedHosts && outsideHosts.length) {
+    errors.allowedHosts = { type: "instance", message: `Not allowed on this instance: ${outsideHosts.join(", ")}` }
+  }
+  return Object.keys(errors).length ? { values: {}, errors } : result
+}
 
 function toInput(values: PolicyLayer & { auditRetentionDays?: number | null; allowDirectMemberAdd?: boolean }): PolicyInput {
   return {
@@ -188,7 +226,14 @@ export function PrivacyPolicyForm(props: {
   onSave: (values: InstanceSettings) => Promise<unknown>
 }) {
   const { scope, instance, readOnly } = props
-  const form = useForm<PolicyInput>({ resolver: zodResolver(policySchema), defaultValues: toInput(props.values) })
+  const instanceRetention = instance?.retentionDays ?? null
+  const instanceProviders = instance?.allowedProviders ?? []
+  const instanceHosts = instance?.allowedHosts ?? []
+  const form = useForm<PolicyInput, InstanceLimits>({
+    resolver: policyResolver,
+    context: { instanceHosts, instanceRetention },
+    defaultValues: toInput(props.values),
+  })
   const { reset } = form
   const dirty = form.formState.isDirty
   const submitting = form.formState.isSubmitting
@@ -212,17 +257,9 @@ export function PrivacyPolicyForm(props: {
     reset(toInput(props.values))
   }
 
-  const instanceRetention = instance?.retentionDays ?? null
-  const instanceProviders = instance?.allowedProviders ?? []
-  const instanceHosts = instance?.allowedHosts ?? []
-
   async function onSubmit(values: PolicyInput) {
+    // The instance limits were checked by policyResolver before this runs.
     const retentionDays = toDays(values.retentionDays)
-    // Caught here so the field shows it without a round trip; the server checks too.
-    if (instanceRetention !== null && retentionDays !== null && retentionDays > instanceRetention) {
-      form.setError("retentionDays", { message: `Must be at most ${plural(instanceRetention, "day")} (the instance limit)` })
-      return
-    }
     try {
       await props.onSave({
         allowedProviders: values.allowedProviders,
@@ -389,6 +426,9 @@ export function PrivacyPolicyForm(props: {
                     id={`${scope}-hosts`}
                     value={field.value}
                     onChange={field.onChange}
+                    flagged={(host) =>
+                      hostsOutsideInstance(instanceHosts, [host]).length ? "Not allowed by instance" : undefined
+                    }
                     disabled={readOnly}
                     placeholder="e.g. ollama.internal:11434, *.example.com, then Enter"
                     aria-invalid={fieldState.invalid}

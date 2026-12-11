@@ -201,6 +201,8 @@ async function exportAudit(req: Request, res: Response, scope: Prisma.LlmRequest
   const stamp = new Date().toISOString().slice(0, 10);
   res.setHeader("Content-Type", format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="sentryward-audit-${stamp}.${format}"`);
+  // The cap rides along so the client's warning names this number, not a copy.
+  res.setHeader("X-Export-Limit", String(EXPORT_CAP));
   if (total > EXPORT_CAP) res.setHeader("X-Truncated", "true");
 
   res.write(format === "csv" ? csvRow(CSV_COLUMNS.map(([name]) => name)) : "[");
