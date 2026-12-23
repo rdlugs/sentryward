@@ -176,6 +176,52 @@ describe("/api/workspaces", () => {
     expect(await prisma.finding.count({ where: { id: findingId } })).toBe(0);
   });
 
+  it("removes every hook across repositories even when one removal fails", async () => {
+    const connection = await prisma.forgeConnection.create({
+      data: {
+        workspaceId: teamId,
+        createdById: owner.user.id,
+        provider: "gitlab",
+        host: "gitlab.com",
+        kind: "token",
+        accountLogin: "acme-hooks",
+        encryptedToken: encrypt("glpat"),
+      },
+    });
+    const repos = [
+      { fullPath: "acme/one", externalId: "11", webhookId: "101" },
+      { fullPath: "acme/two", externalId: "12", webhookId: "102" },
+      { fullPath: "acme/three", externalId: "13", webhookId: "103" },
+    ];
+    await prisma.repository.createMany({
+      data: repos.map((repo) => ({
+        connectionId: connection.id,
+        provider: "gitlab",
+        host: "gitlab.com",
+        defaultBranch: "main",
+        enabled: true,
+        encryptedWebhookSecret: encrypt("secret"),
+        ...repo,
+      })),
+    });
+    const stub = fetchStub([
+      { method: "DELETE", url: /\/api\/v4\/projects\/11\/hooks\/101$/, status: 204, body: "" },
+      { method: "DELETE", url: /\/api\/v4\/projects\/12\/hooks\/102$/, status: 500, body: "boom" },
+      { method: "DELETE", url: /\/api\/v4\/projects\/13\/hooks\/103$/, status: 204, body: "" },
+    ]);
+    vi.stubGlobal("fetch", stub.fetch);
+
+    const res = await request(app).delete(`/api/workspaces/${teamId}`).set("Cookie", owner.cookie);
+
+    expect(res.status).toBe(204);
+    expect(await prisma.workspace.count({ where: { id: teamId } })).toBe(0);
+    expect(stub.calls.map((call) => call.url).sort()).toEqual([
+      "https://gitlab.com/api/v4/projects/11/hooks/101",
+      "https://gitlab.com/api/v4/projects/12/hooks/102",
+      "https://gitlab.com/api/v4/projects/13/hooks/103",
+    ]);
+  });
+
   it("keeps personal workspaces whole", async () => {
     const personal = owner.workspace.id;
     const del = await request(app).delete(`/api/workspaces/${personal}`).set("Cookie", owner.cookie);

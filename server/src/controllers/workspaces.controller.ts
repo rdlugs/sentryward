@@ -3,6 +3,7 @@ import { HttpError } from "../lib/httpError.ts";
 import { prisma } from "../lib/prisma.ts";
 import { createInvite, publicInvite, resendInvite } from "../services/invites.ts";
 import { isUniqueViolation } from "../services/users.ts";
+import { mapLimit } from "../review/core/mapLimit.ts";
 import { removeWebhook } from "../services/webhooks.ts";
 import {
   assertAnotherOwnerRemains,
@@ -20,6 +21,8 @@ import {
   workspaceNameSchema,
   workspaceParamsSchema,
 } from "../schemas/workspaces.schema.ts";
+
+const WEBHOOK_REMOVAL_CONCURRENCY = 4;
 
 // Personal workspaces stay private to their owner: no members, no invites.
 function requireTeam(access: WorkspaceAccess, message: string) {
@@ -63,11 +66,12 @@ export async function deleteWorkspace(req: Request, res: Response) {
     where: { workspaceId: access.workspaceId },
     include: { repositories: true },
   });
-  for (const connection of connections) {
-    for (const repo of connection.repositories) {
-      await removeWebhook(repo, connection).catch(() => undefined);
-    }
-  }
+  const targets = connections.flatMap((connection) =>
+    connection.repositories.map((repo) => ({ repo, connection })),
+  );
+  await mapLimit(targets, WEBHOOK_REMOVAL_CONCURRENCY, ({ repo, connection }) =>
+    removeWebhook(repo, connection).catch(() => undefined),
+  );
   await prisma.workspace.delete({ where: { id: access.workspaceId } });
   res.status(204).end();
 }
