@@ -1827,6 +1827,28 @@ describe("Review detail page", () => {
     expect(screen.queryByText(/Findings page/)).not.toBeInTheDocument()
   })
 
+  it("shows an old cancelled review as cancelled, not as an expired result", async () => {
+    mockApi({
+      [`GET /api/reviews/${detail.id}`]: {
+        review: {
+          ...detail,
+          status: "cancelled",
+          verdict: null,
+          error: "Cancelled by Dev",
+          result: null,
+          publication: null,
+          resultExpiredAt: "2026-01-01T00:00:00.000Z",
+        },
+      },
+    })
+    renderWithProviders(<App />, { route: `/reviews/${detail.id}?view=overview` })
+
+    const alert = await screen.findByRole("alert")
+    expect(within(alert).getByText("Cancelled")).toBeInTheDocument()
+    expect(within(alert).getByText("Cancelled by Dev")).toBeInTheDocument()
+    expect(screen.queryByText("The full result has expired")).not.toBeInTheDocument()
+  })
+
   it("reports a failed markdown download without saving a file", async () => {
     mockApi({
       [`GET /api/reviews/${detail.id}`]: { review: detail },

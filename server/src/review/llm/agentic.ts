@@ -7,13 +7,13 @@ import {
   TEMPERATURE_WITH_THINKING,
   THINKING_PARAMS,
   TOOLS_UNSUPPORTED,
+  AbortedCallError,
   completeCall,
   errorMessage,
   languageModel,
   ModelCallError,
   reasoned,
   rejectsParams,
-  spentBy,
   spentTokens,
   thinkingMode,
   thinkingSettings,
@@ -95,6 +95,10 @@ export function createGenerateAgentic(
       }),
     } satisfies ToolSet;
 
+    // What the finished model calls of the current run used, since the SDK's
+    // errors do not say: each was billed, whatever becomes of the pass.
+    let finished: ModelUsage;
+
     let cacheKey = request.cacheKey;
     const run = (mode: ThinkingMode) => {
       const settings = withCacheKey(provider, thinkingSettings(provider, request.thinking, mode, request), cacheKey);
@@ -126,6 +130,11 @@ export function createGenerateAgentic(
               }
             : undefined,
         abortSignal: request.abortSignal,
+        // Not onStepEnd: that waits for the step's tools, and a cancel while
+        // they run would miss the call that asked for them.
+        onLanguageModelCallEnd: ({ usage }) => {
+          finished = addModelUsage(finished, usage);
+        },
       });
     };
 
@@ -135,24 +144,31 @@ export function createGenerateAgentic(
     if (mode !== "off") warnings.push(TEMPERATURE_WITH_THINKING);
     let result;
     for (;;) {
+      finished = undefined;
       try {
         result = await run(mode);
+        // A stream that is aborted can end quietly instead of throwing.
+        request.abortSignal?.throwIfAborted();
         break;
       } catch (err) {
-        if (request.abortSignal?.aborted) throw err;
+        const billed = finished ? [spent(finished)] : [];
+        if (request.abortSignal?.aborted) {
+          const kept = [...failedAttempts, ...billed];
+          throw kept.length ? new AbortedCallError(err, kept) : err;
+        }
         // The cache key only saves money: a gateway that refuses it gets the
         // pass again without it. Checked before thinking, as createGenerate
         // does, so a refusal that also names a thinking option (or a body that
         // echoes the request) does not record the model as unable to think.
         if (cacheKey && provider === "openai" && rejectsParams(err, CACHE_KEY_PARAMS)) {
-          failedAttempts.push(spent(undefined));
+          failedAttempts.push(spent(finished));
           cacheKey = undefined;
           continue;
         }
         // Thinking next: Anthropic's refusal of thinking beside a forced tool
         // names tool_choice too, and is cured by dropping the thinking.
         if (mode === "options" && rejectsParams(err, THINKING_PARAMS)) {
-          failedAttempts.push(spent(undefined));
+          failedAttempts.push(spent(finished));
           options.ledger?.observe({
             model: request.model,
             capabilities: { thinking: "none" },
@@ -170,17 +186,16 @@ export function createGenerateAgentic(
             source: "runtime",
             detail: `Rejected tools: ${excerpt(errorMessage(err), 200)}`,
           });
-          throw new ToolsUnsupportedError(request.model, [...failedAttempts, spent(undefined)]);
+          throw new ToolsUnsupportedError(request.model, [...failedAttempts, spent(finished)]);
         }
-        // The SDK's complaint about a forced report the model did not make:
-        // the steps before it were billed, but the SDK keeps no count of them.
+        // The SDK's complaint about a forced report the model did not make.
         if (err instanceof Error && err.name === "AI_ToolChoiceViolationError") {
           throw new ModelCallError(
             `The pass ended after ${request.maxSteps} steps without reporting findings`,
-            [...failedAttempts, spent(undefined)],
+            [...failedAttempts, spent(finished)],
           );
         }
-        throw new ModelCallError(errorMessage(err), [...failedAttempts, ...spentBy(err)]);
+        throw new ModelCallError(errorMessage(err), [...failedAttempts, ...billed]);
       }
     }
 
@@ -243,6 +258,21 @@ export function createGenerateAgentic(
         `The pass ended after ${result.steps.length} steps without reporting findings. Reply: ${excerpt(text)}`,
       );
     }
+  };
+}
+
+function addModelUsage(a: ModelUsage, b: ModelUsage): ModelUsage {
+  const sum = (x = 0, y = 0) => x + y;
+  return {
+    inputTokens: sum(a?.inputTokens, b?.inputTokens),
+    outputTokens: sum(a?.outputTokens, b?.outputTokens),
+    inputTokenDetails: {
+      cacheReadTokens: sum(a?.inputTokenDetails?.cacheReadTokens, b?.inputTokenDetails?.cacheReadTokens),
+      cacheWriteTokens: sum(a?.inputTokenDetails?.cacheWriteTokens, b?.inputTokenDetails?.cacheWriteTokens),
+    },
+    outputTokenDetails: {
+      reasoningTokens: sum(a?.outputTokenDetails?.reasoningTokens, b?.outputTokenDetails?.reasoningTokens),
+    },
   };
 }
 

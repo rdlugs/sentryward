@@ -208,6 +208,11 @@ export async function enqueueFromWebhook(input: EnqueueInput): Promise<WebhookEn
   });
 }
 
+// `resumed` says an earlier run of the job was cut off (a deploy or a crash):
+// started_at outlives being queued again, and is read before the new
+// claim overwrites it. attempts cannot tell, as a handed-back job gets its own back.
+export type ClaimedJob = ReviewJob & { resumed: boolean };
+
 // Claims the oldest queued job whose workspace is under the per-workspace
 // running limit. SKIP LOCKED lets several workers poll the same table without
 // ever handing one job to two of them. Two workers claiming for the same
@@ -227,13 +232,10 @@ export async function enqueueFromWebhook(input: EnqueueInput): Promise<WebhookEn
 export async function claimNext(
   workspaceConcurrency = Number.MAX_SAFE_INTEGER,
   leaseMs = RUN_LEASE_MS,
-): Promise<ReviewJob | null> {
-  const rows = await prisma.$queryRaw<{ id: string }[]>`
-    UPDATE review_jobs
-    SET status = 'running', locked_at = now(), started_at = now(), attempts = attempts + 1, progress = NULL,
-      lease_expires_at = now() + make_interval(secs => ${leaseMs / 1000})
-    WHERE id = (
-      SELECT j.id FROM review_jobs j
+): Promise<ClaimedJob | null> {
+  const rows = await prisma.$queryRaw<{ id: string; resumed: boolean }[]>`
+    WITH next AS (
+      SELECT j.id, j.started_at IS NOT NULL AS resumed FROM review_jobs j
       JOIN repositories r ON r.id = j.repository_id
       JOIN forge_connections c ON c.id = r.connection_id
       WHERE j.status = 'queued'
@@ -253,10 +255,17 @@ export async function claimNext(
       FOR UPDATE OF j SKIP LOCKED
       LIMIT 1
     )
-    RETURNING id
+    UPDATE review_jobs
+    SET status = 'running', locked_at = now(), started_at = now(), attempts = attempts + 1, progress = NULL,
+      lease_expires_at = now() + make_interval(secs => ${leaseMs / 1000})
+    FROM next
+    WHERE review_jobs.id = next.id
+    RETURNING review_jobs.id, next.resumed
   `;
   const claimed = rows[0];
-  return claimed ? prisma.reviewJob.findUnique({ where: { id: claimed.id } }) : null;
+  if (!claimed) return null;
+  const job = await prisma.reviewJob.findUnique({ where: { id: claimed.id } });
+  return job && { ...job, resumed: claimed.resumed };
 }
 
 export interface CompleteInput {

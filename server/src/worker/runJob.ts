@@ -277,12 +277,15 @@ export function storedTrialConfig(config: Config, job: Pick<ReviewJob, "trial" |
   };
 }
 
+// resumed as claimNext reports it; absent reads as a first run.
+type RunnableJob = ReviewJob & { resumed?: boolean };
+
 // Loads everything a review needs, runs it, publishes it and stores the
 // result. Anything thrown before the review starts (the repository vanished,
 // the forge is down, no model key) fails the job through the worker, and
 // nothing has been posted yet. Problems inside the review or while publishing
 // are recorded instead.
-export async function runJob(job: ReviewJob, deps: RunJobDeps = defaultDeps): Promise<void> {
+export async function runJob(job: RunnableJob, deps: RunJobDeps = defaultDeps): Promise<void> {
   const progress = progressRecorder(job, deps.recordProgress);
   try {
     await runClaimedJob(job, deps, progress);
@@ -293,7 +296,7 @@ export async function runJob(job: ReviewJob, deps: RunJobDeps = defaultDeps): Pr
   }
 }
 
-async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: ProgressRecorder): Promise<void> {
+async function runClaimedJob(job: RunnableJob, deps: RunJobDeps, progress: ProgressRecorder): Promise<void> {
   const repo = await prisma.repository.findUnique({
     where: { id: job.repositoryId },
     include: { connection: { include: { workspace: { select: { reviewSettings: true, name: true } } } } },
@@ -406,10 +409,12 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
       : undefined;
   // The budget comes last, so a change that would not be reviewed anyway keeps
   // its own reason. Reviews already running are not stopped, so the spend can
-  // still end up past the budget by what they cost.
+  // still end up past the budget by what they cost. One cut off by a deploy or
+  // a crash counts as running: its first run may have left a pending status and
+  // a progress note on the change, which only a finished review replaces.
   const skip =
     skipReason(job, config, changeSet, burst) ??
-    (automatic && !requested && (await budgetStopped(repo.connection.workspaceId)) ? BUDGET_STOP_REASON : null);
+    (automatic && !requested && !job.resumed && (await budgetStopped(repo.connection.workspaceId)) ? BUDGET_STOP_REASON : null);
   if (skip) {
     // An earlier approval must not carry over to commits this run will not
     // review. A trial posts nothing, so it touches no approval either.

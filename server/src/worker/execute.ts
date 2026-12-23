@@ -1,11 +1,10 @@
 import { env } from "../config/env.ts";
-import type { ReviewJob } from "../generated/prisma/client.ts";
 import { notifyJob } from "../services/notifications.ts";
-import { fail, heartbeat, releaseLease, RUN_LEASE_MS } from "./queue.ts";
+import { fail, heartbeat, releaseLease, RUN_LEASE_MS, type ClaimedJob } from "./queue.ts";
 import { runJob } from "./runJob.ts";
 
 export interface ExecuteDeps {
-  runJob: (job: ReviewJob) => Promise<void>;
+  runJob: (job: ClaimedJob) => Promise<void>;
   // Never throws; told about every job once its run ends, however it ended.
   notify: (jobId: string) => Promise<void>;
   heartbeatMs: number;
@@ -23,7 +22,7 @@ const defaultDeps: ExecuteDeps = {
 
 const RUN_TIMEOUT = Symbol("run-timeout");
 
-export async function execute(job: ReviewJob, deps: ExecuteDeps = defaultDeps): Promise<void> {
+export async function execute(job: ClaimedJob, deps: ExecuteDeps = defaultDeps): Promise<void> {
   console.log(`[worker] claimed job ${job.id} (attempt ${job.attempts})`);
   // Refresh the lock while the job runs so a long-but-healthy review is not
   // mistaken for a dead worker by recoverStale. A transient DB blip on one beat

@@ -17,7 +17,8 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   month or a higher budget. Reviews someone asks for still run, including a
   request for a commit whose automatic review is already queued or running.
   Turning it on needs a price for every recently used model, as setting a budget
-  does; reviews already running finish. `GET /api/settings/budget` gains
+  does; reviews already running finish, even when a worker restart interrupts
+  them. `GET /api/settings/budget` gains
   `hardStop` and `stopped`, budget alerts say whether reviews stop (webhook
   bodies gain `hardStop`), and a review skipped this way links to the budget.
 
@@ -127,7 +128,9 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 - Cancelled reviews keep their token usage and cost (#366): what a review spent
   before it was cancelled is stored and counted by the monthly budget, the Usage
-  page and the cost on the Reviews page. Retention keeps the row of a cancelled
+  page and the cost on the Reviews page. That includes the finished calls of an
+  agentic pass stopped part-way, and those of a pass that fails, which were
+  recorded as no tokens. Retention keeps the row of a cancelled
   review that made model calls, as it does for finished ones, and still deletes
   those that made none.
 

@@ -1585,9 +1585,9 @@ slow down because of it, unless the hard stop is turned on.
 
 - **What counts:** the spend is this calendar month's (UTC) estimated review
   cost, summed from the costs reviews recorded when they ran, the same figures
-  as the Usage page. A cancelled review counts what its model calls had cost
-  when it was stopped (a call cut off mid-answer reports no tokens, so it adds
-  nothing). Superseded and skipped reviews don't count, and neither do replies
+  as the Usage page. A cancelled review counts what every model call it
+  finished had cost, including those of an agentic pass stopped part-way (only
+  a call cut off mid-answer reports no tokens and adds nothing). Superseded and skipped reviews don't count, and neither do replies
   to findings or rule suggestions.
 - **Hard stop** (off by default): **Stop automatic reviews at the budget** skips
   automatic reviews (opened changes and pushes) once the month's spend reaches
@@ -1596,7 +1596,8 @@ slow down because of it, unless the hard stop is turned on.
   including a request for a commit whose automatic review is still waiting. It
   lifts when a new month starts or the budget is raised; skipped changes are
   reviewed on their next push or on request. Reviews already running when the
-  budget is reached finish, so the spend can end up over it. Removing the
+  budget is reached finish, even if a worker restart interrupts them, so the
+  spend can end up over it. Removing the
   budget turns the hard stop off.
 - **Alerts:** at 50, 75, 90 and 100% of the budget, and an over-budget alert
   once the spend passes 110%. Each goes out at most once a month. When several

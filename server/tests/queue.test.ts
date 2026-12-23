@@ -581,6 +581,15 @@ describe("cancelQueuedForClosedChange", () => {
 });
 
 describe("recoverStale", () => {
+  it("queues a stale job again, and its next claim says it is resumed", async () => {
+    const stale = await job("aaa");
+    await claimNext();
+    await prisma.reviewJob.update({ where: { id: stale.id }, data: { lockedAt: HOUR_AGO(), leaseExpiresAt: HOUR_AGO() } });
+
+    expect((await recoverStale(15 * 60 * 1000, 3)).count).toBe(1);
+    expect(await claimNext()).toMatchObject({ id: stale.id, attempts: 2, resumed: true });
+  });
+
   it("supersedes a stale job whose change already runs a newer head", async () => {
     const stale = await job("aaa");
     await claimNext();
@@ -672,7 +681,7 @@ describe("requeueInterrupted", () => {
   it("queues a job cut off by shutdown again without using an attempt", async () => {
     const queued = await job("aaa");
     const claimed = await claimNext();
-    expect(claimed?.attempts).toBe(1);
+    expect(claimed).toMatchObject({ attempts: 1, resumed: false });
 
     expect(await requeueInterrupted([{ id: queued.id, attempts: 1 }])).toBe(1);
     expect(await prisma.reviewJob.findUniqueOrThrow({ where: { id: queued.id } })).toMatchObject({
@@ -690,7 +699,7 @@ describe("requeueInterrupted", () => {
     await expireLease(queued.id);
     const retried = await claimNext();
     expect(retried?.id).toBe(queued.id);
-    expect(retried?.attempts).toBe(1);
+    expect(retried).toMatchObject({ attempts: 1, resumed: true });
   });
 
   it("supersedes a job whose change has a newer head", async () => {

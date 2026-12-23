@@ -83,8 +83,9 @@ const envSchema = z.object({
   // back and they wait for stale-lock recovery instead. Keep it above 5 minutes
   // (a thread reply's time limit) so in-flight replies always finish.
   WORKER_SHUTDOWN_DRAIN_MS: z.coerce.number().int().positive().default(10 * 60 * 1000),
-  // Days a finished review keeps its full result. Older superseded, skipped and
-  // cancelled jobs are deleted, and other finished jobs keep only their summary.
+  // Days a finished review keeps its full result. Older superseded and
+  // skipped jobs, and cancelled ones that made no model calls, are deleted;
+  // other finished jobs keep only their summary.
   // Unset keeps everything.
   REVIEW_RETENTION_DAYS: optionalString(z.coerce.number().int().positive()),
   // Who may create an account: anyone, only holders of an invite link, or
