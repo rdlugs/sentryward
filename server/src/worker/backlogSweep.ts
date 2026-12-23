@@ -11,8 +11,17 @@ import { adapterForConnection, type Forge } from "../services/forge.ts";
 // findings only after days without activity, so a merge is found here long
 // before its findings are gone.
 
-const QUIET_MS = 60 * 60 * 1000;
-const RECHECK_MS = 6 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const QUIET_MS = HOUR_MS;
+const RECHECK_MS = 6 * HOUR_MS;
+// Closed, unmerged changes back off as they age and stop after 30 days;
+// a reopened change is picked up by its webhook.
+const CLOSED_DAILY_AFTER_MS = DAY_MS;
+const CLOSED_DAILY_RECHECK_MS = DAY_MS;
+const CLOSED_WEEKLY_AFTER_MS = 7 * DAY_MS;
+const CLOSED_WEEKLY_RECHECK_MS = 7 * DAY_MS;
+const CLOSED_CUTOFF_MS = 30 * DAY_MS;
 
 export interface SweepOptions {
   now?: Date;
@@ -34,6 +43,11 @@ export async function sweepClosedChanges({
 }: SweepOptions = {}): Promise<SweepResult> {
   const quiet = new Date(now.getTime() - QUIET_MS);
   const recheck = new Date(now.getTime() - RECHECK_MS);
+  const closedDailyAfter = new Date(now.getTime() - CLOSED_DAILY_AFTER_MS);
+  const closedDailyRecheck = new Date(now.getTime() - CLOSED_DAILY_RECHECK_MS);
+  const closedWeeklyAfter = new Date(now.getTime() - CLOSED_WEEKLY_AFTER_MS);
+  const closedWeeklyRecheck = new Date(now.getTime() - CLOSED_WEEKLY_RECHECK_MS);
+  const closedCutoff = new Date(now.getTime() - CLOSED_CUTOFF_MS);
   // A change a review is queued or running for, or ran recently, is busy:
   // the close watch and the webhook speak for it. A trial is not activity on
   // the change: it syncs no findings and never speaks for it.
@@ -46,7 +60,27 @@ export async function sweepClosedChanges({
     WHERE (f.state = 'open' OR (f.state = 'ignored' AND f.ignore_reason = 'fix_later'))
       AND r.enabled AND r.access_lost_at IS NULL AND c.credentials_rejected_at IS NULL
       -- A merge already recorded is the applier's (backlog.ts), not the sweep's.
-      AND (s.id IS NULL OR (s.state <> 'merged' AND s.checked_at < ${recheck}))
+      -- Closed, unmerged changes back off as they age and stop after 30 days.
+      AND (
+        s.id IS NULL
+        OR (s.state = 'open' AND s.checked_at < ${recheck})
+        OR (
+          s.state = 'closed'
+          AND COALESCE(s.closed_at, s.checked_at) >= ${closedCutoff}
+          AND (
+            (COALESCE(s.closed_at, s.checked_at) >= ${closedDailyAfter} AND s.checked_at < ${recheck})
+            OR (
+              COALESCE(s.closed_at, s.checked_at) < ${closedDailyAfter}
+              AND COALESCE(s.closed_at, s.checked_at) >= ${closedWeeklyAfter}
+              AND s.checked_at < ${closedDailyRecheck}
+            )
+            OR (
+              COALESCE(s.closed_at, s.checked_at) < ${closedWeeklyAfter}
+              AND s.checked_at < ${closedWeeklyRecheck}
+            )
+          )
+        )
+      )
       AND NOT EXISTS (
         SELECT 1 FROM review_jobs j
         WHERE j.repository_id = f.repository_id AND j.number = f.number AND j.trial = false

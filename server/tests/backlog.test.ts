@@ -443,6 +443,36 @@ describe("sweepClosedChanges", () => {
     expect(await sweepClosedChanges({ now: new Date(now.getTime() + HOUR_MS), forgeFor })).toEqual({ checked: 0, merged: 0, failed: 0 });
   });
 
+  it("backs off rechecks for closed changes and stops after 30 days", async () => {
+    const DAY_MS = 24 * HOUR_MS;
+    const quiet = new Date(now.getTime() - 2 * HOUR_MS);
+    await finding(11, "fp-old", { lastSeenAt: quiet });
+    await finding(12, "fp-week-wait", { lastSeenAt: quiet });
+    await finding(13, "fp-week-due", { lastSeenAt: quiet });
+    await finding(14, "fp-recent", { lastSeenAt: quiet });
+    await prisma.changeState.createMany({
+      data: [
+        // Closed 31 days ago: past cutoff, never checked again.
+        { repositoryId: repoId, number: 11, state: "closed", closedAt: new Date(now.getTime() - 31 * DAY_MS), checkedAt: new Date(now.getTime() - 31 * DAY_MS) },
+        // Closed 2 days ago, checked 12h ago: waits for the 24h interval.
+        { repositoryId: repoId, number: 12, state: "closed", closedAt: new Date(now.getTime() - 2 * DAY_MS), checkedAt: new Date(now.getTime() - 12 * HOUR_MS) },
+        // Closed 2 days ago, checked 25h ago: due for the daily recheck.
+        { repositoryId: repoId, number: 13, state: "closed", closedAt: new Date(now.getTime() - 2 * DAY_MS), checkedAt: new Date(now.getTime() - 25 * HOUR_MS) },
+        // Closed 2h ago, checked 7h ago: still on the 6h interval.
+        { repositoryId: repoId, number: 14, state: "closed", closedAt: new Date(now.getTime() - 2 * HOUR_MS), checkedAt: new Date(now.getTime() - 7 * HOUR_MS) },
+      ],
+    });
+    const asked: number[] = [];
+    const forgeFor = () => ({
+      getChangeDetails: async (_project: string, number: number) => {
+        asked.push(number);
+        return details("closed");
+      },
+    });
+    expect(await sweepClosedChanges({ now, forgeFor })).toEqual({ checked: 2, merged: 0, failed: 0 });
+    expect(asked.sort()).toEqual([13, 14]);
+  });
+
   it("skips a repository deleted mid-sweep and checks the rest", async () => {
     const otherRepo = await createRepo(workspaceId, "team/api");
     const quiet = new Date(now.getTime() - 2 * HOUR_MS);
