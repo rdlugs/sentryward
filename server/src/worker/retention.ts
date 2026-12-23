@@ -5,14 +5,19 @@ import { instancePolicy, shorterRetention } from "../services/privacyPolicy.ts";
 import { HISTORY_MS } from "../review/learn/suggest.ts";
 import { BURST_PAUSED_REASON } from "../review/config/filters.ts";
 
-// Runs that reviewed nothing: once past the window the whole row goes.
-const DELETED: ReviewStatus[] = ["superseded", "skipped", "cancelled"];
+// Runs that reviewed nothing: once past the window the whole row goes. A
+// cancelled run that made model calls has a digest of what they cost and is
+// trimmed instead: deleting it would lower the month's spend, and with a window
+// under a month could lift the budget's hard stop.
+const DELETED: Prisma.ReviewJobWhereInput = {
+  OR: [{ status: { in: ["superseded", "skipped"] } }, { status: "cancelled", summary: { equals: Prisma.DbNull } }],
+};
 // Runs that reviewed something keep their row and summary digest, so lists,
 // stats and findings (whose lastJobId points here) stay intact; only the large
 // JSON columns are cleared. The newest completed or partial run of each change
 // keeps them too: finding details, inline-thread answers and incremental
 // reviews read its result.
-const TRIMMED: ReviewStatus[] = ["completed", "partial", "failed"];
+const TRIMMED: ReviewStatus[] = ["completed", "partial", "failed", "cancelled"];
 
 export interface PruneResult {
   deleted: number;
@@ -52,7 +57,7 @@ export async function pruneReviews(
   let deleted = 0;
   for (;;) {
     const ids = await batchIds(
-      { status: { in: DELETED }, finishedAt: { lt: cutoff }, ...repositoryScope(workspaceIds) },
+      { ...DELETED, finishedAt: { lt: cutoff }, ...repositoryScope(workspaceIds) },
       batchSize,
     );
     if (ids.length) {
@@ -104,7 +109,7 @@ export async function pruneReviews(
 async function trimmableIds(cutoff: Date, batchSize: number, workspaceIds?: string[]): Promise<string[]> {
   const rows = await prisma.$queryRaw<{ id: string }[]>`
     SELECT j.id FROM review_jobs j
-    WHERE j.status IN ('completed', 'partial', 'failed')
+    WHERE (j.status IN ('completed', 'partial', 'failed') OR (j.status = 'cancelled' AND j.summary IS NOT NULL))
       AND j.finished_at < ${cutoff}
       AND j.result_expired_at IS NULL
       AND (j.result IS NOT NULL OR j.resolved_config IS NOT NULL OR j.publication IS NOT NULL)

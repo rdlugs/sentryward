@@ -24,7 +24,7 @@ import {
   type GenerateAgentic,
 } from "../src/review/llm/agentic.ts";
 import { memoryLedger } from "../src/review/llm/capabilities.ts";
-import { ModelCallError } from "../src/review/llm/providers.ts";
+import { isAbort, ModelCallError, spentBy } from "../src/review/llm/providers.ts";
 import { runReview } from "../src/review/pipeline.ts";
 import { makeChangeSet } from "./helpers/changeSet.ts";
 import { fetchStub, type StubRoute } from "./helpers/fetchStub.ts";
@@ -306,6 +306,8 @@ describe("createGenerateAgentic", () => {
 
     expect(error).toBeInstanceOf(ModelCallError);
     expect((error as Error).message).toMatch(/ended after 3 steps without reporting/);
+    // Every step was billed, the last one included.
+    expect(spentBy(error)).toMatchObject([{ inputTokens: 300, outputTokens: 30 }]);
   });
 
   it("reads a text answer like a static pass, without taking it as missing tools", async () => {
@@ -423,8 +425,55 @@ describe("createGenerateAgentic", () => {
     vi.stubGlobal("fetch", fetch);
 
     const generate = abortableGenerateAgentic(createGenerateAgentic({}, router), controller.signal);
-    await expect(generate(agenticRequest({ tools }))).rejects.toThrow();
+    const error = await generate(agenticRequest({ tools })).catch((err: unknown) => err);
     expect(calls).toHaveLength(1);
+    expect(isAbort(error)).toBe(true);
+    // The call that asked for the tool had finished, so it was billed.
+    expect(spentBy(error)).toMatchObject([{ inputTokens: 100, outputTokens: 10 }]);
+  });
+
+  // The third model call hangs until the review is cancelled.
+  function cancelledOnThirdCall(reply: () => Response) {
+    const controller = new AbortController();
+    let calls = 0;
+    vi.stubGlobal("fetch", async (_url: unknown, init: RequestInit) => {
+      if (++calls < 3) return reply();
+      setTimeout(() => controller.abort(new DOMException("Review cancelled", "AbortError")), 5);
+      return new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
+    });
+    return controller.signal;
+  }
+
+  it.each([
+    [
+      "a streaming router",
+      "openai/gpt-x",
+      () => new Response(chat({ tool: { name: "read_file", args: READ } }), { headers: { "content-type": "text/event-stream" } }),
+      (signal: AbortSignal) => abortableGenerateAgentic(createGenerateAgentic({}, router), signal),
+    ],
+    [
+      "an official API",
+      "anthropic/claude-sonnet-5-5",
+      () =>
+        Response.json({
+          id: "m",
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-5-5",
+          content: [{ type: "tool_use", id: "t", name: "read_file", input: JSON.parse(READ) }],
+          stop_reason: "tool_use",
+          stop_sequence: null,
+          usage: { input_tokens: 100, output_tokens: 10 },
+        }),
+      (signal: AbortSignal) => abortableGenerateAgentic(createGenerateAgentic({ anthropic: "k" }), signal),
+    ],
+  ])("keeps what the finished calls cost when cancelled during a later one, on %s", async (_name, model, reply, create) => {
+    const generate = create(cancelledOnThirdCall(reply));
+
+    const error = await generate(agenticRequest({ model, maxSteps: 8 })).catch((err: unknown) => err);
+
+    expect(isAbort(error)).toBe(true);
+    expect(spentBy(error)).toMatchObject([{ model, inputTokens: 200, outputTokens: 20 }]);
   });
 });
 

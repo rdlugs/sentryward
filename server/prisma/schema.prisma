@@ -79,9 +79,12 @@ model Workspace {
   // Notification targets are paused after this many deliveries in a row fail
   // for good (retries exhausted or refused); 0 never pauses them.
   notifyAutoPauseAfter Int  @default(5) @map("notify_auto_pause_after")
-  // USD per UTC calendar month; null is no budget. Only notifies: reviews
-  // never stop over it (worker/budgetAlerts.ts).
+  // USD per UTC calendar month; null is no budget. Notifies as it is spent
+  // (worker/budgetAlerts.ts); reviews only stop over it with budgetHardStop.
   monthlyBudgetUsd Float?   @map("monthly_budget_usd")
+  // Skips automatic reviews once the month's spend reaches the budget;
+  // requested ones still run (worker/runJob.ts). Always off without a budget.
+  budgetHardStop   Boolean  @default(false) @map("budget_hard_stop")
   // Rule suggestions learned from review history (worker/ruleSuggestions.ts).
   // Off by default: each run is a model call billed to the workspace, and
   // human review comments are only stored while it is on.
@@ -498,9 +501,9 @@ model ReviewJob {
   // re-run asks for the same depth.
   deep            Boolean        @default(false)
   // A person asked for this head (dashboard or "/sentryward review") while
-  // this push job was queued or running, so enqueue() returned it instead of
-  // queueing a second review. The job then answers that request: the burst
-  // pause never skips it, and it ends a pause like a requested review does
+  // this automatic job was queued or running, so enqueue() returned it instead
+  // of queueing a second review. The job then answers that request: neither the
+  // burst pause nor the budget's hard stop skips it, and it ends a pause like a requested review does
   // (worker/burst.ts). requestedBy is the request's trigger, so a review
   // command sent while commands are turned off is not honoured; the worker
   // clears a stamp it does not honour.

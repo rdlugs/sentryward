@@ -1,7 +1,7 @@
 import { env } from "../config/env.ts";
 import type { ForgeConnection, IgnoreReason, ReviewJob } from "../generated/prisma/client.ts";
 import { prisma } from "../lib/prisma.ts";
-import { BURST_PAUSED_REASON, skipReason, walkthroughEnabled } from "../review/config/filters.ts";
+import { BUDGET_STOP_REASON, BURST_PAUSED_REASON, skipReason, walkthroughEnabled } from "../review/config/filters.ts";
 import { loadDashboardConfigs, loadReviewConfig } from "../review/config/load.ts";
 import { loadAgentFiles, type AgentFile } from "../review/context/agentFiles.ts";
 import { customReviewerSchema, type Config } from "../review/config/schema.ts";
@@ -36,9 +36,10 @@ import { LINKS_UNREAD_WARNING, runReview } from "../review/pipeline.ts";
 import { verifies } from "../review/validate/verify.ts";
 import { publishes, publishReview, resolvesThreads, type Publication } from "../review/publish/publisher.ts";
 import { pendingStatus } from "../review/publish/status.ts";
-import { summarize } from "../review/render/json.ts";
+import { summarize, usageDigest } from "../review/render/json.ts";
 import { cancelledMarkdown, progressMarkdown } from "../review/render/progress.ts";
 import { recordChangeStateQuietly } from "../services/backlog.ts";
+import { budgetStopped } from "../services/budget.ts";
 import { adapterForConnection, type Forge } from "../services/forge.ts";
 import { allowedLinks, resolveLinkedRepos } from "../services/linkedRepos.ts";
 import type { LinkedSource } from "../review/context/linked.ts";
@@ -58,7 +59,7 @@ import { withdrawStaleApproval } from "./staleApproval.ts";
 import { capabilityTargets, prepareCapabilities, type Probe } from "./capabilities.ts";
 import { CLOSE_CHECK_INTERVAL_MS, watchForClose } from "./closeWatch.ts";
 import { configuredTargets, resolveRoutes, routeKey, targetLabel, uniqueTargets, type LlmCredentials } from "./llmRoutes.ts";
-import { guardRoutes, routedGenerate, routedGenerateAgentic } from "./llmStack.ts";
+import { guardRoutes, meteredGenerate, meteredGenerateAgentic, routedGenerate, routedGenerateAgentic } from "./llmStack.ts";
 import { pushBurst } from "./burst.ts";
 import { incrementFor } from "./incremental.ts";
 import { holdChangeLock, type HeldLock } from "../lib/changeLock.ts";
@@ -70,6 +71,7 @@ import {
   complete,
   DISABLED_REASON,
   NO_REPOSITORY_REASON,
+  recordCancelledUsage,
   recordTitle,
 } from "./queue.ts";
 import { findingLifecycle, findingTransitions, KNOWN_FINDING, syncFindings, threadOperations, type ThreadOutcome } from "./syncFindings.ts";
@@ -275,12 +277,15 @@ export function storedTrialConfig(config: Config, job: Pick<ReviewJob, "trial" |
   };
 }
 
+// resumed as claimNext reports it; absent reads as a first run.
+type RunnableJob = ReviewJob & { resumed?: boolean };
+
 // Loads everything a review needs, runs it, publishes it and stores the
 // result. Anything thrown before the review starts (the repository vanished,
 // the forge is down, no model key) fails the job through the worker, and
 // nothing has been posted yet. Problems inside the review or while publishing
 // are recorded instead.
-export async function runJob(job: ReviewJob, deps: RunJobDeps = defaultDeps): Promise<void> {
+export async function runJob(job: RunnableJob, deps: RunJobDeps = defaultDeps): Promise<void> {
   const progress = progressRecorder(job, deps.recordProgress);
   try {
     await runClaimedJob(job, deps, progress);
@@ -291,7 +296,7 @@ export async function runJob(job: ReviewJob, deps: RunJobDeps = defaultDeps): Pr
   }
 }
 
-async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: ProgressRecorder): Promise<void> {
+async function runClaimedJob(job: RunnableJob, deps: RunJobDeps, progress: ProgressRecorder): Promise<void> {
   const repo = await prisma.repository.findUnique({
     where: { id: job.repositoryId },
     include: { connection: { include: { workspace: { select: { reviewSettings: true, name: true } } } } },
@@ -384,13 +389,14 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
     loaded = await loadConfig();
   }
   const config = withTrialReviewer(loaded.config, job);
-  // A push someone asked for while it waited answers that request, so the
-  // burst pause never skips it (see enqueue). A review command is honoured
-  // only while commands are on; a stamp that is not honoured is cleared, so
-  // the stamps left on reviewed jobs are the ones that ended a pause
-  // (worker/burst.ts reads them).
-  const pausable = job.trigger === "webhook" && job.event === "push" && config.triggers.pauseOnBurst;
-  if (pausable && job.requestedBy && !honoursRequest(job.requestedBy, config)) {
+  // An automatic job someone asked for while it waited answers that request,
+  // so neither the burst pause nor the budget's hard stop skips it (see
+  // enqueue). A review command is honoured only while commands are on; a stamp
+  // that is not honoured is cleared, so the stamps left on reviewed jobs are
+  // the ones that ended a pause (worker/burst.ts reads them).
+  const automatic = job.trigger === "webhook";
+  const requested = job.requestedBy !== null && honoursRequest(job.requestedBy, config);
+  if (automatic && job.requestedBy && !requested) {
     await prisma.reviewJob.updateMany({
       where: { id: job.id, status: "running", attempts: job.attempts, requestedBy: "comment" },
       data: { requestedAt: null, requestedBy: null },
@@ -398,10 +404,17 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
   }
   // Read only when it can matter, so other jobs pay no extra queries.
   const burst =
-    pausable && !(job.requestedBy && honoursRequest(job.requestedBy, config))
+    automatic && job.event === "push" && config.triggers.pauseOnBurst && !requested
       ? await pushBurst(job, config.triggers.pauseWindowMinutes)
       : undefined;
-  const skip = skipReason(job, config, changeSet, burst);
+  // The budget comes last, so a change that would not be reviewed anyway keeps
+  // its own reason. Reviews already running are not stopped, so the spend can
+  // still end up past the budget by what they cost. One cut off by a deploy or
+  // a crash counts as running: its first run may have left a pending status and
+  // a progress note on the change, which only a finished review replaces.
+  const skip =
+    skipReason(job, config, changeSet, burst) ??
+    (automatic && !requested && !job.resumed && (await budgetStopped(repo.connection.workspaceId)) ? BUDGET_STOP_REASON : null);
   if (skip) {
     // An earlier approval must not carry over to commits this run will not
     // review. A trial posts nothing, so it touches no approval either.
@@ -417,6 +430,8 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
           stillAsSeen(await forge.getChangeHead(repo.fullPath, job.number), changeSet),
       });
     }
+    // A request made meanwhile lifts these two, and only these.
+    const answerable = skip === BURST_PAUSED_REASON || skip === BUDGET_STOP_REASON;
     const finishSkipped = () =>
       complete(job.id, job.attempts, {
         status: "skipped",
@@ -426,13 +441,13 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
         headSha: changeSet.forgeRef.headSha,
         baseSha: changeSet.forgeRef.baseSha,
         // A request stamped since the job was read must not be dropped with it.
-        unrequested: skip === BURST_PAUSED_REASON,
+        unrequested: answerable,
       });
-    if (skip !== BURST_PAUSED_REASON) {
+    if (!answerable) {
       await finishSkipped();
       return;
     }
-    if (!(await pausedSkipAnswered(job, config, finishSkipped))) return;
+    if (!(await skipAnswered(job, config, finishSkipped))) return;
   }
 
   // A trial posts nothing: no progress note, comments or commit status.
@@ -573,6 +588,10 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
   // Whether the summary comment (progress note or review) is on the change, so
   // a cancel knows to replace it.
   let summaryPosted = false;
+  // What the run has spent so far, for a cancel: the calls it made and its
+  // capability probes.
+  const spent: LlmUsage[] = [];
+  const capabilityUsage: LlmUsage[] = [];
   const cancel = async (posted: boolean) => {
     watch.stop();
     // The job belongs to whoever holds it now: the worker that failed it, or
@@ -600,15 +619,20 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
       await forge.setCommitStatus(ref, status).catch(() => undefined);
     }
     // A manual or turn-off cancel already stored its reason and status, so
-    // this only finishes a job the change being closed stopped.
-    await complete(job.id, job.attempts, {
+    // this only finishes a job the change being closed stopped. Either way the
+    // calls it made were paid for, so what they cost is kept.
+    const calls = [...capabilityUsage, ...spent];
+    const usage = calls.length ? usageDigest(priceUsage(calls, priceOverrides)) : undefined;
+    const finished = await complete(job.id, job.attempts, {
       status: "cancelled",
       verdict: null,
+      summary: usage,
       resolvedConfig,
       error: reason,
       headSha: ref.headSha,
       baseSha: ref.baseSha,
     });
+    if (!finished && usage) await recordCancelledUsage(job.id, job.attempts, usage);
     // A cancelled run syncs nothing, so the change's earlier review speaks for it.
     await recordSeenClose();
   };
@@ -653,7 +677,6 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
   const generates = new Map<string, Generate>();
   const agenticGenerates = new Map<string, GenerateAgentic>();
   const persistCapabilities: (() => Promise<void>)[] = [];
-  const capabilityUsage: LlmUsage[] = [];
   for (const route of routes.values()) {
     // An unguarded route's host is not allowed; its targets were left out.
     const guard = guards.byRoute.get(route.key);
@@ -688,9 +711,9 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
     }
   }
   const primaryRoute = config.llm.connection ?? "";
-  const generate = routedGenerate(generates, primaryRoute);
+  const generate = meteredGenerate(routedGenerate(generates, primaryRoute), spent);
   const generateAgentic =
-    config.review.context === "agentic" ? routedGenerateAgentic(agenticGenerates, primaryRoute) : undefined;
+    config.review.context === "agentic" ? meteredGenerateAgentic(routedGenerateAgentic(agenticGenerates, primaryRoute), spent) : undefined;
   // Files and directory listings at the head sha never change, so they share
   // the config file's cache key shape. Code search results are not fixed by a
   // sha and stay uncached.
@@ -994,6 +1017,9 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
       headSha: ref.headSha,
       baseSha: ref.baseSha,
     });
+    // A cancel that landed after the last check: the job keeps it, and the
+    // review's cost still counts.
+    if (!stored) await recordCancelledUsage(job.id, job.attempts, usageDigest(result.usage));
   } finally {
     await approvalLock?.release();
   }
@@ -1017,12 +1043,12 @@ async function runClaimedJob(job: ReviewJob, deps: RunJobDeps, progress: Progres
   }
 }
 
-// Finishes a push the burst pause skips, unless a request was stamped on it
-// since the job was read (see enqueue): true means review it after all. A
+// Finishes a job the burst pause or the budget skips, unless a request was
+// stamped on it since the job was read (see enqueue): true means review it after all. A
 // stamp that is not honoured (a review command while commands are off) is
 // cleared and the skip tried again; each retry needs another request to land
 // in between, so the loop ends.
-async function pausedSkipAnswered(
+async function skipAnswered(
   job: ReviewJob,
   config: { triggers: { command: boolean } },
   finishSkipped: () => Promise<boolean>,
@@ -1043,7 +1069,7 @@ async function pausedSkipAnswered(
   }
 }
 
-// Whether a request stamped on a push job (see enqueue) is honoured: a review
+// Whether a request stamped on an automatic job (see enqueue) is honoured: a review
 // command only while commands are on, as skipReason treats a comment job.
 function honoursRequest(requestedBy: ReviewJob["trigger"], config: { triggers: { command: boolean } }): boolean {
   return requestedBy === "manual" || (requestedBy === "comment" && config.triggers.command);

@@ -205,6 +205,17 @@ export class ModelCallError extends Error {
   }
 }
 
+// A call stopped by its signal after replies the provider had already billed.
+// It keeps the name of an abort (or of the timeout behind it), so everything
+// that stops on a cancel still recognises it.
+export class AbortedCallError extends ModelCallError {
+  constructor(cause: unknown, spent: SpentTokens[]) {
+    super(errorMessage(cause), spent);
+    this.name = cause instanceof Error && cause.name === "TimeoutError" ? "TimeoutError" : "AbortError";
+    this.cause = cause;
+  }
+}
+
 export function spentBy(err: unknown): SpentTokens[] {
   return err instanceof ModelCallError ? err.spent : [];
 }
@@ -474,6 +485,12 @@ export function createGenerate(
     // the caller's ceiling. Both the first attempt and the one without thinking
     // options go through here, so either can recover.
     let lengthRetried = false;
+    // An abort knows nothing of the attempts before it, so it is given them. A
+    // ModelCallError carries them already.
+    const withEarlierSpend = (err: unknown) =>
+      request.abortSignal?.aborted && failedAttempts.length && !(err instanceof ModelCallError)
+        ? new AbortedCallError(err, failedAttempts)
+        : err;
     const attemptWithLengthRetry = async (attemptMode: ThinkingMode) => {
       try {
         return await attempt(attemptMode);
@@ -487,7 +504,7 @@ export function createGenerate(
           ceiling <= request.maxOutputTokens ||
           request.abortSignal?.aborted
         ) {
-          throw err;
+          throw withEarlierSpend(err);
         }
         lengthRetried = true;
         // `lenient` already put the earlier attempts first, so only the last
@@ -499,7 +516,7 @@ export function createGenerate(
           if (retryError instanceof ModelCallError) {
             throw new ModelCallError(retryError.message, [...failedAttempts, ...retryError.spent.slice(-1)], retryError.details);
           }
-          throw retryError;
+          throw withEarlierSpend(retryError);
         }
       }
     };

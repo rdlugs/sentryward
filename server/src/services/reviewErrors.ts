@@ -1,4 +1,5 @@
 import type { ReviewStatus } from "../generated/prisma/client.ts";
+import { BUDGET_STOP_REASON } from "../review/config/filters.ts";
 import { CREDENTIALS_REJECTED_REASON } from "./providers/credentials.ts";
 import { POLICY_PREFIX } from "./privacyPolicy.ts";
 import { ACCESS_LOST_REASON, DISABLED_REASON, NO_REPOSITORY_REASON } from "../worker/queue.ts";
@@ -14,6 +15,7 @@ export type ReviewErrorKind =
   | "forge_access"
   | "repo_disabled"
   | "privacy"
+  | "budget"
   | "trigger";
 
 const LLM_CONNECTION = [
@@ -42,6 +44,7 @@ export function errorKind(status: ReviewStatus, error: string | null): ReviewErr
   if (lines.some((line) => line.startsWith(POLICY_PREFIX))) return "privacy";
   if (LLM_CONNECTION.some(any)) return "llm_connection";
   if (any(LLM_CONFIG)) return "llm_config";
+  if (lines.includes(BUDGET_STOP_REASON)) return "budget";
   // The other reasons a run is skipped come from its trigger settings
   // (skipReason in review/config/filters.ts).
   if (status === "skipped") return "trigger";

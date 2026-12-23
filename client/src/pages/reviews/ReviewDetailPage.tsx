@@ -352,7 +352,9 @@ export function ReviewDetailPage() {
     }
   }
 
-  const statusAlert = review.resultExpiredAt ? (
+  // A cancelled run never had a result to expire: retention only marks one it
+  // kept for what it cost.
+  const statusAlert = review.resultExpiredAt && review.status !== "cancelled" ? (
     <Alert>
       <History />
       <AlertTitle>The full result has expired</AlertTitle>

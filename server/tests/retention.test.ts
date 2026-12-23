@@ -74,7 +74,7 @@ const load = (id: string) => prisma.reviewJob.findUnique({ where: { id } });
 
 describe("pruneReviews", () => {
   it("deletes old runs that reviewed nothing", async () => {
-    const old = await Promise.all((["superseded", "skipped", "cancelled"] as const).map((s) => job(s, OLD)));
+    const old = await Promise.all((["superseded", "skipped", "cancelled"] as const).map((s) => job(s, OLD, { summary: Prisma.DbNull })));
     const recent = await job("superseded", RECENT);
 
     const pruned = await pruneReviews(30, { now: NOW });
@@ -119,6 +119,13 @@ describe("pruneReviews", () => {
       });
     }
     expect((await prisma.finding.findUnique({ where: { id: finding.id } }))!.lastJobId).toBe(old[0]!.id);
+  });
+
+  it("keeps what an old cancelled run spent, clearing its large columns", async () => {
+    const cancelled = await job("cancelled", OLD, { result: Prisma.DbNull, summary: { usageByModel: {} } });
+
+    expect(await pruneReviews(30, { now: NOW })).toEqual({ deleted: 0, trimmed: 1 });
+    expect(await load(cancelled.id)).toMatchObject({ status: "cancelled", resolvedConfig: null, summary: { usageByModel: {} } });
   });
 
   it("deletes the burst pauses a request ended along with that request", async () => {

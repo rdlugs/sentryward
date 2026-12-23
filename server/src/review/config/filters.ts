@@ -38,6 +38,12 @@ export function skipFilterReason(triggers: Config["triggers"], change: Change, a
 export const BURST_PAUSED_REASON =
   "Automatic reviews are paused after a burst of pushes; comment /sentryward review to resume";
 
+// The workspace's opt-in hard stop (services/budget.ts budgetStopped). Matched
+// exactly by services/reviewErrors.ts. It names no amounts: they would be out
+// of date as soon as the budget is changed, and the budget card shows them.
+export const BUDGET_STOP_REASON =
+  "Automatic reviews are stopped: this month's spend reached the workspace's budget. Request a review to run one anyway, or raise the budget";
+
 // The change's push history, read by the worker (worker/burst.ts): pushes
 // since the window opened (or since the last requested review, if later),
 // counting this one, and whether a pause began after that request.

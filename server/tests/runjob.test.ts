@@ -1,6 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { env } from "../src/config/env.ts";
 import { prisma } from "../src/lib/prisma.ts";
+import { monthSpend } from "../src/services/budget.ts";
+import type { ResultSummary } from "../src/review/render/json.ts";
 import { applyPendingMerges } from "../src/services/backlog.ts";
 import type { ChangeSet, IssueContext, ReviewResult, ToolAnnotation } from "../src/review/core/models.ts";
 import { ForgeCache } from "../src/review/forge/cache.ts";
@@ -17,13 +19,14 @@ import {
   enqueueTrial,
   fail,
   recordProgress,
+  requeueInterrupted,
 } from "../src/worker/queue.ts";
 import { runJob, skipReason, TRIAL_WARNING, walkthroughEnabled, type RunJobDeps } from "../src/worker/runJob.ts";
 import { pushBurst } from "../src/worker/burst.ts";
-import { BURST_PAUSED_REASON } from "../src/review/config/filters.ts";
+import { BUDGET_STOP_REASON, BURST_PAUSED_REASON } from "../src/review/config/filters.ts";
 import { reviewSteps } from "../src/worker/progress.ts";
 import { DEFAULT_CONFIG } from "../src/review/config/schema.ts";
-import type { ProviderName } from "../src/review/llm/providers.ts";
+import { AbortedCallError, type ProviderName } from "../src/review/llm/providers.ts";
 import { fingerprint } from "../src/review/core/fingerprint.ts";
 import type { FileDiffInput } from "../src/review/diff/parse.ts";
 import { APP_PATCH, makeChangeSet } from "./helpers/changeSet.ts";
@@ -1262,6 +1265,10 @@ describe("runJob", () => {
   });
 });
 
+// The fake model has no answer for the verification call and fails it without
+// reporting tokens, so that one adds no usage.
+const answered = (requests: { schemaName: string }[]) => requests.filter((request) => request.schemaName !== "verification").length;
+
 describe("runJob when the change closes", () => {
   const answers = { code_review: { findings: [modelFinding()] }, walkthrough: WALKTHROUGH };
 
@@ -1284,8 +1291,13 @@ describe("runJob when the change closes", () => {
 
     await runJob(job, runDeps);
 
-    expect((await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } })).status).toBe("cancelled");
+    const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+    expect(stored.status).toBe("cancelled");
     expect(model.requests.length).toBeGreaterThan(0);
+    // The calls were paid for, so their cost is kept and counts.
+    const usage = Object.values((stored.summary as unknown as ResultSummary).usageByModel);
+    expect(usage.reduce((calls, model) => calls + model.calls, 0)).toBe(answered(model.requests));
+    expect((await monthSpend(workspaceId, new Date())).usd).toBeGreaterThan(0);
     // Only the progress note and the pending status went out; both are closed off.
     expect(published.inline).toEqual([]);
     expect(published.summaries).toHaveLength(2);
@@ -1404,6 +1416,151 @@ describe("runJob when cancelled from the dashboard", () => {
       expect(published.statuses).toEqual(["pending", "error"]);
     });
   }
+});
+
+describe("runJob keeps what a run cancelled from elsewhere spent", () => {
+  const answers = { code_review: { findings: [modelFinding()] }, walkthrough: WALKTHROUGH };
+
+  it("stores the usage of the calls that finished, keeping the cancel's reason", async () => {
+    const job = await claimedJob();
+    const { runDeps, model } = deps({}, answers);
+    runDeps.generateFor = () => async (request) => {
+      const response = await model.generate(request);
+      await cancelJob(job.id, workspaceId, "Cancelled by Dev");
+      return response;
+    };
+
+    await runJob(job, runDeps);
+
+    const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+    expect(stored).toMatchObject({ status: "cancelled", error: "Cancelled by Dev", result: null });
+    expect((stored.summary as unknown as ResultSummary).usageTotals.calls).toBe(answered(model.requests));
+    expect((await monthSpend(workspaceId, new Date())).usd).toBeGreaterThan(0);
+  });
+
+  it("stores what an agentic pass had spent when the cancel aborted it", async () => {
+    const job = await claimedJob();
+    await prisma.repository.update({ where: { id: repositoryId }, data: { settings: { review: { context: "agentic" } } } });
+    const { runDeps } = deps({}, answers);
+    runDeps.generateAgenticFor = () => async (request) => {
+      await cancelJob(job.id, workspaceId, "Cancelled by Dev");
+      throw new AbortedCallError(new DOMException("Review cancelled", "AbortError"), [
+        { model: request.model, inputTokens: 60_000, outputTokens: 1_500, latencyMs: 1 },
+      ]);
+    };
+
+    await runJob(job, runDeps);
+
+    const stored = await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } });
+    expect(stored.status).toBe("cancelled");
+    expect((stored.summary as unknown as ResultSummary).usageTotals.inputTokens).toBeGreaterThanOrEqual(60_000);
+    expect((await monthSpend(workspaceId, new Date())).usd).toBeGreaterThan(0);
+  });
+
+  it("stores no usage when no call was made", async () => {
+    const job = await claimedJob();
+    await cancelJob(job.id, workspaceId, "Cancelled by Dev");
+    const { runDeps } = deps({}, answers);
+
+    await runJob(job, runDeps);
+
+    expect((await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } })).summary).toBeNull();
+  });
+});
+
+describe("runJob with the budget's hard stop", () => {
+  const answers = { code_review: { findings: [] }, walkthrough: WALKTHROUGH };
+
+  async function budget({ spend = 10, hardStop = true } = {}) {
+    await prisma.workspace.update({ where: { id: workspaceId }, data: { monthlyBudgetUsd: 10, budgetHardStop: hardStop } });
+    await prisma.reviewJob.create({
+      data: {
+        repositoryId,
+        number: 1,
+        headSha: "spent",
+        trigger: "manual",
+        status: "completed",
+        summary: { usageByModel: { "anthropic/a": { calls: 1, inputTokens: 1, outputTokens: 1, cost: { total: spend } } } },
+      },
+    });
+  }
+  // `beforeRun` acts on the row once the run has read the job.
+  async function run(
+    input: { trigger: "webhook" | "manual" | "comment"; event?: "open" | "push" },
+    { asked, beforeRun, file = "" }: { asked?: "manual" | "comment"; beforeRun?: (id: string) => Promise<unknown>; file?: string } = {},
+  ) {
+    await enqueue({ repositoryId, number: 42, headSha: "oldhead", ...input });
+    if (asked) await enqueue({ repositoryId, number: 42, headSha: "oldhead", trigger: asked });
+    const job = (await claimNext())!;
+    await beforeRun?.(job.id);
+    const { runDeps, model } = deps(file ? { "base:.sentryward.yaml": file } : {}, answers);
+    await runJob(job, runDeps);
+    return { stored: await prisma.reviewJob.findUniqueOrThrow({ where: { id: job.id } }), model };
+  }
+
+  for (const event of ["open", "push"] as const) {
+    it(`skips an automatic review (${event}) once the budget is reached`, async () => {
+      await budget();
+      const { stored, model } = await run({ trigger: "webhook", event });
+      expect(stored).toMatchObject({ status: "skipped", error: BUDGET_STOP_REASON });
+      expect(model.requests).toHaveLength(0);
+    });
+
+    it(`runs an automatic review (${event}) someone asked for while it waited`, async () => {
+      await budget();
+      expect((await run({ trigger: "webhook", event }, { asked: "comment" })).stored.status).toBe("completed");
+    });
+  }
+
+  it("finishes a review a worker restart interrupted before the budget was reached", async () => {
+    await enqueue({ repositoryId, number: 42, headSha: "oldhead", trigger: "webhook", event: "push" });
+    const first = (await claimNext())!;
+    await requeueInterrupted([{ id: first.id, attempts: first.attempts }]);
+    await budget();
+    const { runDeps } = deps({}, answers);
+
+    await runJob((await claimNext())!, runDeps);
+
+    expect((await prisma.reviewJob.findUniqueOrThrow({ where: { id: first.id } })).status).toBe("completed");
+  });
+
+  it("runs with the setting off", async () => {
+    await budget({ hardStop: false });
+    expect((await run({ trigger: "webhook", event: "push" })).stored.status).toBe("completed");
+  });
+
+  it("runs below the budget", async () => {
+    await budget({ spend: 9.99 });
+    expect((await run({ trigger: "webhook", event: "push" })).stored.status).toBe("completed");
+  });
+
+  it("runs requested reviews", async () => {
+    await budget();
+    expect((await run({ trigger: "manual" })).stored.status).toBe("completed");
+    expect((await run({ trigger: "comment" })).stored.status).toBe("completed");
+  });
+
+  it("runs a review asked for after the run read the job", async () => {
+    await budget();
+    const { stored } = await run(
+      { trigger: "webhook", event: "open" },
+      { beforeRun: (id) => prisma.reviewJob.update({ where: { id }, data: { requestedAt: new Date(), requestedBy: "manual" } }) },
+    );
+    expect(stored.status).toBe("completed");
+  });
+
+  it("does not honour a review command while commands are off", async () => {
+    await budget();
+    const { stored } = await run({ trigger: "webhook", event: "open" }, { asked: "comment", file: "triggers:\n  command: false\n" });
+    expect(stored).toMatchObject({ status: "skipped", error: BUDGET_STOP_REASON, requestedBy: null });
+  });
+
+  it("keeps the reason of a change the triggers skip anyway", async () => {
+    await budget();
+    const { stored } = await run({ trigger: "webhook", event: "push" }, { file: "triggers:\n  on_push: false\n" });
+    expect(stored.status).toBe("skipped");
+    expect(stored.error).not.toBe(BUDGET_STOP_REASON);
+  });
 });
 
 describe("runJob when the repository is turned off", () => {

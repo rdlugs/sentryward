@@ -288,7 +288,7 @@ describe("GET /api/usage", () => {
     await prisma.$disconnect();
   });
 
-  async function run(repositoryId: string, number: number, byModel: UsageByModel, status: "completed" | "superseded" = "completed") {
+  async function run(repositoryId: string, number: number, byModel: UsageByModel, status: "completed" | "superseded" | "cancelled" = "completed") {
     await prisma.reviewJob.create({
       data: { repositoryId, number, headSha: "h", trigger: "manual", status, summary: { title: `Change ${number}`, usageByModel: byModel } as object },
     });
@@ -308,6 +308,14 @@ describe("GET /api/usage", () => {
     const scoped = await request(app).get(`/api/usage?repoId=${otherRepoId}`).set("Cookie", cookie);
     expect(scoped.body.period).toBe("7d");
     expect(scoped.body.totals).toMatchObject({ reviews: 1, cost: { usd: 2 } });
+  });
+
+  it("counts what a cancelled run spent, but not one cancelled before any call", async () => {
+    await run(repoId, 1, { [SONNET]: usage(1_000_000, 0, { input: 2, output: 0 }) }, "cancelled");
+    await prisma.reviewJob.create({ data: { repositoryId: repoId, number: 2, headSha: "h", trigger: "manual", status: "cancelled" } });
+
+    const res = await request(app).get("/api/usage").set("Cookie", cookie);
+    expect(res.body.totals).toMatchObject({ reviews: 1, cost: { usd: 2 } });
   });
 
   it("shows nothing of another workspace and rejects an unknown period", async () => {

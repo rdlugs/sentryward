@@ -11,6 +11,8 @@ const prices = { prices: [], models: [] }
 
 const NO_BUDGET: Budget = {
   monthlyBudgetUsd: null,
+  hardStop: false,
+  stopped: false,
   month: "2026-11",
   spendUsd: 3.2,
   percent: null,
@@ -57,7 +59,7 @@ describe("Monthly budget", () => {
     await userEvent.type(within(dialog).getByLabelText("Budget (USD)"), "25")
     await userEvent.click(within(dialog).getByRole("button", { name: "Save budget" }))
 
-    await waitFor(() => expect(saved).toEqual([{ monthlyBudgetUsd: 25 }]))
+    await waitFor(() => expect(saved).toEqual([{ monthlyBudgetUsd: 25, hardStop: false }]))
     expect(await within(card).findByRole("meter", { name: "Spend this month" })).toHaveAttribute("aria-valuenow", "37")
   })
 
@@ -78,6 +80,48 @@ describe("Monthly budget", () => {
     await userEvent.type(within(dialog).getByLabelText("Budget (USD)"), "10")
     await userEvent.click(within(dialog).getByRole("button", { name: "Save budget" }))
     expect(await within(dialog).findByText(message)).toBeInTheDocument()
+  })
+
+  it("turns the hard stop on, showing the server's reason when it cannot", async () => {
+    const message = "Set a price for openai/my-proxy under Model prices first"
+    const saved: unknown[] = []
+    mockApi({
+      "GET /api/settings/api-keys": noKeys,
+      "GET /api/settings/model-prices": prices,
+      "GET /api/settings/budget": WITH_BUDGET,
+      "PUT /api/settings/budget": (init?: RequestInit) => {
+        saved.push(JSON.parse(String(init?.body)))
+        return saved.length === 1
+          ? jsonResponse(400, { message, errors: { hardStop: [message] } })
+          : jsonResponse(200, { ...WITH_BUDGET, hardStop: true })
+      },
+    })
+    renderWithProviders(<App />, { route: "/llm-connections?tab=prices" })
+
+    const card = await budgetCard()
+    await userEvent.click(await within(card).findByRole("button", { name: "Edit budget" }))
+    const dialog = await screen.findByRole("dialog")
+    await userEvent.click(within(dialog).getByRole("switch", { name: "Stop automatic reviews at the budget" }))
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save budget" }))
+    expect(await within(dialog).findByText(message)).toBeInTheDocument()
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save budget" }))
+    expect(await within(card).findByText(/Automatic reviews stop once the budget is reached/)).toBeInTheDocument()
+    expect(saved).toEqual([
+      { monthlyBudgetUsd: 10, hardStop: true },
+      { monthlyBudgetUsd: 10, hardStop: true },
+    ])
+  })
+
+  it("says when automatic reviews are stopped", async () => {
+    mockApi({
+      "GET /api/settings/api-keys": noKeys,
+      "GET /api/settings/model-prices": prices,
+      "GET /api/settings/budget": { ...WITH_BUDGET, spendUsd: 10, percent: 100, hardStop: true, stopped: true },
+    })
+    renderWithProviders(<App />, { route: "/llm-connections?tab=prices" })
+
+    expect(await within(await budgetCard()).findByText("Automatic reviews are stopped")).toBeInTheDocument()
   })
 
   it("refuses an amount that is not above 0 before saving", async () => {

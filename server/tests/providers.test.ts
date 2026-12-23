@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { memoryLedger } from "../src/review/llm/capabilities.ts";
 import { DEFAULT_CONFIG } from "../src/review/config/schema.ts";
-import { callUsage, createGenerate, missingKeys, modelChain, targetLabels } from "../src/review/llm/providers.ts";
+import { abortableGenerate, callUsage, createGenerate, isAbort, missingKeys, modelChain, spentBy, targetLabels } from "../src/review/llm/providers.ts";
 import { fetchStub } from "./helpers/fetchStub.ts";
 
 afterEach(() => {
@@ -73,6 +73,24 @@ describe("createGenerate with an endpoint", () => {
     expect(JSON.parse(calls[1]!.body!).max_tokens).toBe(8000);
     expect(response.failedAttempts).toHaveLength(1);
     expect(response.failedAttempts?.[0]?.outputTokens).toBe(1000);
+  });
+
+  it("keeps what the first reply cost when the retry at the ceiling is cancelled", async () => {
+    const controller = new AbortController();
+    const first = fetchStub([streamRoute(/chat\/completions$/, "", "length", 1000)]).fetch;
+    let calls = 0;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (++calls === 1) return first(url, init);
+      setTimeout(() => controller.abort(new DOMException("Review cancelled", "AbortError")), 5);
+      return new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
+    });
+
+    const generate = abortableGenerate(createGenerate({}, { baseUrl: "http://router.test/v1" }), controller.signal);
+    const error = await generate({ ...request("openai/gpt-x"), maxOutputTokensOnLength: 8000 }).catch((err: unknown) => err);
+
+    expect(calls).toBe(2);
+    expect(isAbort(error)).toBe(true);
+    expect(spentBy(error)).toMatchObject([{ inputTokens: 12, outputTokens: 1000 }]);
   });
 
   it("does not retry an empty reply that stopped normally", async () => {

@@ -1,9 +1,13 @@
 import type { Request, Response } from "express";
+import { Prisma } from "../generated/prisma/client.ts";
 import { prisma } from "../lib/prisma.ts";
 import { recentUsageQuerySchema, usageQuerySchema } from "../schemas/usage.schema.ts";
 import { buildRecentUsage, buildUsageReport, periodStart, type UsagePeriod } from "../services/usage.ts";
 
-// The same runs review stats count, reading the small digest column only.
+// Every run that may have spent something, reading the small digest column
+// only: the runs monthSpend (services/budget.ts) sums, so the two agree. A
+// cancelled run has a digest only if it made model calls; one stopped before
+// that is no review.
 // "all" scans every run kept; REVIEW_RETENTION_DAYS bounds that. Should it
 // get slow, aggregate usageByModel in SQL (jsonb_each, date_trunc) instead.
 function loadUsageJobs(workspaceId: string, period: UsagePeriod, repoId: string | undefined, now: Date) {
@@ -13,7 +17,10 @@ function loadUsageJobs(workspaceId: string, period: UsagePeriod, repoId: string 
       repository: { connection: { workspaceId } },
       ...(repoId ? { repositoryId: repoId } : {}),
       ...(since ? { createdAt: { gte: since } } : {}),
-      status: { notIn: ["superseded", "skipped", "cancelled"] },
+      OR: [
+        { status: { notIn: ["superseded", "skipped", "cancelled"] } },
+        { status: "cancelled", summary: { not: Prisma.DbNull } },
+      ],
     },
     select: {
       id: true,

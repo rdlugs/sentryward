@@ -5,7 +5,7 @@ import { prisma } from "../lib/prisma.ts";
 import type { Prisma, Repository, ReviewJob, ReviewTrigger } from "../generated/prisma/client.ts";
 import { loadDashboardConfigs } from "../review/config/load.ts";
 import type { CustomReviewer } from "../review/config/schema.ts";
-import type { ResultSummary } from "../review/render/json.ts";
+import type { ResultSummary, UsageDigest } from "../review/render/json.ts";
 import { normalizeFocus, type ReviewProgress } from "../review/core/models.ts";
 
 export interface EnqueueInput {
@@ -72,17 +72,19 @@ export async function enqueue(request: EnqueueInput): Promise<ReviewJob> {
       },
     });
     if (existing) {
-      // A push job answers a person's request only if the burst pause cannot
-      // skip it, so the request is stamped on the job and the worker never
-      // pauses a stamped push (worker/burst.ts). Guessing here whether the
-      // pause will apply cannot work: the push may be the one that starts it,
-      // and only the worker knows the change's resolved settings. The update
-      // is guarded on status because complete() does not take this lock: a
-      // push the worker finished (or skipped as paused, which checks the stamp
-      // in the same row update) meanwhile matches nothing, and the request is
+      // An automatic job answers a person's request only if neither the burst
+      // pause nor the budget's hard stop can skip it, so the request is
+      // stamped on the job and the worker exempts a stamped one from both
+      // (worker/runJob.ts). Guessing here whether they will apply cannot work:
+      // the push may be the one that starts the pause, the budget may be
+      // reached while the job waits, and only the worker knows the change's
+      // resolved settings. The update is guarded on status because complete()
+      // does not take this lock: a job the worker finished (or skipped for
+      // either reason, which checks the stamp in the same row update)
+      // meanwhile matches nothing, and the request is
       // queued on its own. A manual stamp is kept over a later comment one,
       // since the worker honours a comment only while commands are on.
-      if (existing.trigger === "webhook" && existing.event === "push" && input.trigger !== "webhook") {
+      if (existing.trigger === "webhook" && input.trigger !== "webhook") {
         const { count } = await tx.reviewJob.updateMany({
           where: { id: existing.id, status: { in: ["queued", "running"] } },
           data: {
@@ -206,6 +208,11 @@ export async function enqueueFromWebhook(input: EnqueueInput): Promise<WebhookEn
   });
 }
 
+// `resumed` says an earlier run of the job was cut off (a deploy or a crash):
+// started_at outlives being queued again, and is read before the new
+// claim overwrites it. attempts cannot tell, as a handed-back job gets its own back.
+export type ClaimedJob = ReviewJob & { resumed: boolean };
+
 // Claims the oldest queued job whose workspace is under the per-workspace
 // running limit. SKIP LOCKED lets several workers poll the same table without
 // ever handing one job to two of them. Two workers claiming for the same
@@ -225,13 +232,10 @@ export async function enqueueFromWebhook(input: EnqueueInput): Promise<WebhookEn
 export async function claimNext(
   workspaceConcurrency = Number.MAX_SAFE_INTEGER,
   leaseMs = RUN_LEASE_MS,
-): Promise<ReviewJob | null> {
-  const rows = await prisma.$queryRaw<{ id: string }[]>`
-    UPDATE review_jobs
-    SET status = 'running', locked_at = now(), started_at = now(), attempts = attempts + 1, progress = NULL,
-      lease_expires_at = now() + make_interval(secs => ${leaseMs / 1000})
-    WHERE id = (
-      SELECT j.id FROM review_jobs j
+): Promise<ClaimedJob | null> {
+  const rows = await prisma.$queryRaw<{ id: string; resumed: boolean }[]>`
+    WITH next AS (
+      SELECT j.id, j.started_at IS NOT NULL AS resumed FROM review_jobs j
       JOIN repositories r ON r.id = j.repository_id
       JOIN forge_connections c ON c.id = r.connection_id
       WHERE j.status = 'queued'
@@ -251,17 +255,25 @@ export async function claimNext(
       FOR UPDATE OF j SKIP LOCKED
       LIMIT 1
     )
-    RETURNING id
+    UPDATE review_jobs
+    SET status = 'running', locked_at = now(), started_at = now(), attempts = attempts + 1, progress = NULL,
+      lease_expires_at = now() + make_interval(secs => ${leaseMs / 1000})
+    FROM next
+    WHERE review_jobs.id = next.id
+    RETURNING review_jobs.id, next.resumed
   `;
   const claimed = rows[0];
-  return claimed ? prisma.reviewJob.findUnique({ where: { id: claimed.id } }) : null;
+  if (!claimed) return null;
+  const job = await prisma.reviewJob.findUnique({ where: { id: claimed.id } });
+  return job && { ...job, resumed: claimed.resumed };
 }
 
 export interface CompleteInput {
   status: "completed" | "partial" | "failed" | "skipped" | "cancelled";
   verdict: ReviewJob["verdict"];
   result?: unknown;
-  summary?: ResultSummary;
+  // Only the usage for a cancelled run, which has no review to sum up.
+  summary?: ResultSummary | UsageDigest;
   publication?: unknown;
   resolvedConfig?: unknown;
   error?: string | null;
@@ -274,7 +286,7 @@ export interface CompleteInput {
 // finish that attempt's job, or the later run's own result would be dropped.
 //
 // `unrequested` finishes the job only while no request is stamped on it (the
-// burst pause, see enqueue): the row lock orders this update against
+// burst pause and the budget's hard stop, see enqueue): the row lock orders this update against
 // enqueue's stamp, so either the stamp lands first and the job is not
 // skipped, or the skip lands first and the request gets a job of its own.
 export async function complete(
@@ -299,6 +311,17 @@ export async function complete(
     },
   });
   return count > 0;
+}
+
+// What a run spent before it was cancelled from elsewhere (the dashboard, or
+// its repository being turned off): the job is no longer running by then, so
+// complete() leaves it alone. Only the usage is written, never the status or
+// reason, and only by the attempt that was cancelled.
+export async function recordCancelledUsage(id: string, attempts: number, usage: UsageDigest): Promise<void> {
+  await prisma.reviewJob.updateMany({
+    where: { id, attempts, status: "cancelled" },
+    data: { summary: usage as object },
+  });
 }
 
 // The change's title, stored as soon as the worker has fetched the change so

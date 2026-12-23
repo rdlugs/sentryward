@@ -375,6 +375,7 @@ export type ReviewErrorKind =
   | "forge_access"
   | "repo_disabled"
   | "privacy"
+  | "budget"
   | "trigger"
 
 export interface ReviewStats {
