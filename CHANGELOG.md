@@ -10,6 +10,17 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Optional hard stop for the monthly budget (#377): **Stop automatic reviews at
+  the budget** (`hardStop` on `PUT /api/settings/budget`, off by default;
+  `workspaces.budget_hard_stop`, an additive migration) skips automatic reviews
+  with a clear reason once the month's spend reaches the budget, until the next
+  month or a higher budget. Reviews someone asks for still run, including a
+  request for a commit whose automatic review is already queued or running.
+  Turning it on needs a price for every recently used model, as setting a budget
+  does; reviews already running finish. `GET /api/settings/budget` gains
+  `hardStop` and `stopped`, budget alerts say whether reviews stop (webhook
+  bodies gain `hardStop`), and a review skipped this way links to the budget.
+
 - Test pairing: `review.tests` (off by default; **Test pairing** under Scope
   and context, or `tests:` in `.sentryward.yaml` with `enabled`,
   `max_test_files` and `report_untested`) pairs each changed source file with
@@ -113,6 +124,12 @@ While Sentryward is pre-1.0, minor versions may include breaking changes.
   title case only.
 
 ### Fixed
+
+- Cancelled reviews keep their token usage and cost (#366): what a review spent
+  before it was cancelled is stored and counted by the monthly budget, the Usage
+  page and the cost on the Reviews page. Retention keeps the row of a cancelled
+  review that made model calls, as it does for finished ones, and still deletes
+  those that made none.
 
 - A server or network error on `/auth/me` no longer sends signed-in users to
   the login page (#372): `ProtectedRoute` now shows a "Could not reach the

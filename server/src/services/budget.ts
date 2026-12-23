@@ -29,7 +29,8 @@ export function monthLabel(month: Date): string {
 // worker runs it for each budgeted workspace every pass, and the budget card on
 // each request. Keep it in step with totalsOf (usage.ts): cost.total and
 // unpricedCalls per model, each review rounded like roundUsd; digests from
-// before per-model usage carry no cost and add nothing.
+// before per-model usage carry no cost and add nothing. A cancelled review
+// counts what it spent before it was stopped.
 export async function monthSpend(
   workspaceId: string,
   now: Date,
@@ -50,7 +51,7 @@ export async function monthSpend(
       ) u
       WHERE c.workspace_id = ${workspaceId}::uuid
         AND j.created_at >= ${monthStart(now)}
-        AND j.status::text NOT IN ('superseded', 'skipped', 'cancelled')
+        AND j.status::text NOT IN ('superseded', 'skipped')
       GROUP BY j.id
     ) job
   `;
@@ -68,6 +69,19 @@ export function crossed(spend: number, budget: number, threshold: number): boole
   if (budget <= 0) return false;
   const scaled = spend * 100;
   return threshold === OVER_BUDGET_PERCENT ? scaled > threshold * budget : scaled >= threshold * budget;
+}
+
+// Whether the workspace's automatic reviews are stopped for the rest of the
+// month: it opted in, and the spend has reached its budget. Read as each job
+// starts, so raising the budget or a new month lets the next one through. The
+// spend is only summed for workspaces that opted in.
+export async function budgetStopped(workspaceId: string, now = new Date()): Promise<boolean> {
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { monthlyBudgetUsd: true, budgetHardStop: true },
+  });
+  if (!workspace?.budgetHardStop || workspace.monthlyBudgetUsd === null) return false;
+  return crossed((await monthSpend(workspaceId, now)).usd, workspace.monthlyBudgetUsd, 100);
 }
 
 // The threshold to announce: the highest the month's spend has crossed, when
@@ -108,6 +122,7 @@ export function budgetPayload(
   threshold: number,
   spend: { usd: number; unpricedCalls: number },
   budgetUsd: number,
+  hardStop = false,
 ): BudgetPayload {
   return {
     event: "budget",
@@ -119,13 +134,14 @@ export function budgetPayload(
     budgetUsd,
     percent: percentOf(spend.usd, budgetUsd),
     unpricedCalls: spend.unpricedCalls,
+    hardStop,
     url: `${env.CLIENT_ORIGIN}/usage`,
   };
 }
 
 // Models the workspace's recent reviews called that no price covers. Their
-// calls cost nothing in the spend, so a budget cannot be switched on while any
-// are left. saveBudget passes its transaction, so the check reads prices under
+// calls cost nothing in the spend, so neither a budget nor its hard stop can be
+// switched on while any are left. saveBudget passes its transaction, so the check reads prices under
 // the workspace lock that deleteModelPrice also takes.
 export async function unpricedModels(
   workspaceId: string,
@@ -141,7 +157,7 @@ export async function unpricedModels(
 export async function budgetStatus(workspaceId: string, now = new Date(), knownUnpriced?: string[]) {
   const month = monthStart(now);
   const [workspace, spend, alerts, budgetTargets, unpriced] = await Promise.all([
-    prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { monthlyBudgetUsd: true } }),
+    prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId }, select: { monthlyBudgetUsd: true, budgetHardStop: true } }),
     monthSpend(workspaceId, now),
     prisma.budgetAlert.findMany({
       where: { workspaceId, month },
@@ -156,6 +172,9 @@ export async function budgetStatus(workspaceId: string, now = new Date(), knownU
   const budget = workspace.monthlyBudgetUsd;
   return {
     monthlyBudgetUsd: budget,
+    hardStop: workspace.budgetHardStop,
+    // Whether automatic reviews are being skipped now (budgetStopped).
+    stopped: workspace.budgetHardStop && budget !== null && crossed(spend.usd, budget, 100),
     month: monthLabel(month),
     spendUsd: spend.usd,
     percent: budget ? percentOf(spend.usd, budget) : null,

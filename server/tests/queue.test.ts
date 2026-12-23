@@ -121,6 +121,13 @@ describe("enqueue", () => {
       expect(await prisma.reviewJob.count()).toBe(1);
     });
 
+    it("is stamped on a queued review of an opened change, which the budget could skip", async () => {
+      const opened = await enqueue({ repositoryId, number: 7, headSha: "aaa", trigger: "webhook", event: "open" });
+
+      expect((await request("manual")).id).toBe(opened.id);
+      expect(await stored(opened.id)).toMatchObject({ status: "queued", requestedBy: "manual" });
+    });
+
     it("is stamped on a running push", async () => {
       const pushed = await push();
       await prisma.reviewJob.update({ where: { id: pushed.id }, data: { status: "running" } });

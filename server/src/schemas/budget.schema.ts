@@ -8,4 +8,6 @@ export const saveBudgetSchema = z.object({
     .positive("Enter an amount above 0")
     .max(MAX_MONTHLY_BUDGET_USD, `Enter at most ${MAX_MONTHLY_BUDGET_USD.toLocaleString("en-US")}`)
     .nullable(),
+  // Left out, the saved setting stays.
+  hardStop: z.boolean().optional(),
 });

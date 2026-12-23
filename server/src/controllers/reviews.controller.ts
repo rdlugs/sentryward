@@ -4,7 +4,7 @@ import { HttpError } from "../lib/httpError.ts";
 import { prisma } from "../lib/prisma.ts";
 import { median } from "../lib/stats.ts";
 import { Prisma } from "../generated/prisma/client.ts";
-import type { Repository } from "../generated/prisma/client.ts";
+import type { Repository, ReviewJob } from "../generated/prisma/client.ts";
 import { MAX_CHANGE_NUMBER, reviewResultSchema, type ChangedFile } from "../review/core/models.ts";
 import { storedFiles } from "../review/diff/stored.ts";
 import { forgeCache } from "../review/forge/cache.ts";
@@ -44,6 +44,12 @@ const listFields = {
   trial: true,
   repository: { select: { id: true, provider: true, host: true, fullPath: true } },
 } as const;
+
+// A cancelled run's digest holds only what it spent (render/json.ts
+// UsageDigest), with no findings to list, so it is served as having none.
+function withListSummary<T extends { status: ReviewJob["status"]; summary: unknown }>(review: T): T {
+  return review.status === "cancelled" ? { ...review, summary: null } : review;
+}
 
 function ownedBy(workspaceId: string) {
   return { repository: { connection: { workspaceId } } };
@@ -171,7 +177,7 @@ export async function listReviews(req: Request, res: Response) {
     }),
     prisma.reviewJob.count({ where }),
   ]);
-  res.json({ reviews, total, page, limit });
+  res.json({ reviews: reviews.map(withListSummary), total, page, limit });
 }
 
 // One row per pull/merge request: its latest run matching the filters, plus
@@ -212,7 +218,7 @@ async function listChanges(
     const job = latest.find((r) => r.repositoryId === g.repositoryId && r.number === g.number);
     if (!job) return [];
     const { repositoryId: _, ...review } = job;
-    return [{ ...review, runCount: (g._count as { _all: number })._all }];
+    return [{ ...withListSummary(review), runCount: (g._count as { _all: number })._all }];
   });
   return { reviews, total };
 }
@@ -253,18 +259,20 @@ export async function getReviewStats(req: Request, res: Response) {
   const { repoId, days } = reviewStatsQuerySchema.parse(req.query);
   const since = new Date(Date.now() - days * 86_400_000);
   // Only small columns are read, never full results.
-  const jobs = await prisma.reviewJob.findMany({
+  const spending = await prisma.reviewJob.findMany({
     where: {
       ...ownedBy(req.workspaceId!),
       ...(repoId ? { repositoryId: repoId } : {}),
       createdAt: { gte: since },
-      status: { notIn: ["superseded", "skipped", "cancelled"] },
+      status: { notIn: ["superseded", "skipped"] },
       // Trials try a draft reviewer; their verdicts say nothing about the code.
       trial: false,
     },
     // summary is a small digest column; result (large) is never loaded here.
     select: { status: true, verdict: true, startedAt: true, finishedAt: true, summary: true },
   });
+  // A cancelled run says nothing about reviews, but what it spent was spent.
+  const jobs = spending.filter((j) => j.status !== "cancelled");
   // Failed runs are left out: an error can end a run early and would make
   // reviews look faster than they are.
   const durations = jobs
@@ -276,7 +284,7 @@ export async function getReviewStats(req: Request, res: Response) {
   // unpricedCalls lets the client show the cost as unknown when no call had a price.
   const tokens = { calls: 0, unpricedCalls: 0, inputTokens: 0, outputTokens: 0 };
   let usd = 0;
-  for (const job of jobs) {
+  for (const job of spending) {
     const totals = digestTotals(job.summary);
     tokens.calls += totals.calls;
     tokens.unpricedCalls += totals.unpricedCalls;
@@ -393,7 +401,7 @@ export async function getReview(req: Request, res: Response) {
   const { result: raw, ...review } = await loadOwnedReview(req.workspaceId!, id);
   const result = raw === null ? null : parseResult(raw);
   res.json({
-    review: { ...review, errorKind: errorKind(review.status, review.error), result: result ? toJson(result) : raw },
+    review: { ...withListSummary(review), errorKind: errorKind(review.status, review.error), result: result ? toJson(result) : raw },
   });
 }
 

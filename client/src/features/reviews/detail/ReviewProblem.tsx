@@ -20,6 +20,8 @@ function fixFor(kind: ReviewErrorKind, review: ReviewDetail): { label: string; t
       return { label: "Turn reviews back on", to: "/repositories" }
     case "privacy":
       return { label: "Review the privacy policy", to: "/privacy" }
+    case "budget":
+      return { label: "Open the budget", to: "/llm-connections?tab=prices" }
     case "trigger":
       return { label: "Change trigger settings", to: triggerSettingsLink(review) }
   }

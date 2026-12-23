@@ -122,6 +122,8 @@ describe("Usage page", () => {
       ...recentRoutes(),
       "GET /api/settings/budget": {
         monthlyBudgetUsd: 10,
+        hardStop: false,
+        stopped: false,
         month: "2026-11",
         spendUsd: 11.5,
         percent: 115,

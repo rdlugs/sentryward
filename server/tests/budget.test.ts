@@ -5,8 +5,8 @@ import type { NotificationEvent, NotificationKind } from "../src/generated/prism
 import { encrypt } from "../src/lib/crypto.ts";
 import { mailer } from "../src/lib/mailer.ts";
 import { prisma } from "../src/lib/prisma.ts";
-import { budgetPayload, dueAlert, monthSpend, monthStart } from "../src/services/budget.ts";
-import { deliver, notifyJob } from "../src/services/notifications.ts";
+import { budgetPayload, budgetStopped, dueAlert, monthSpend, monthStart } from "../src/services/budget.ts";
+import { budgetEmail, deliver, notifyJob } from "../src/services/notifications.ts";
 import { runBudgetAlertPage, runBudgetAlerts, sendAdminEmails } from "../src/worker/budgetAlerts.ts";
 import { claimDueDeliveries, runDelivery } from "../src/worker/deliveryQueue.ts";
 import { runRetention } from "../src/worker/retention.ts";
@@ -254,6 +254,36 @@ describe("runBudgetAlerts", () => {
       data: { repositoryId, number, headSha: `h${number}`, trigger: "manual", status: "queued", createdAt: NOW },
     });
     expect(await monthSpend(workspaceId, NOW)).toEqual({ usd: 1.75, unpricedCalls: 2 });
+  });
+
+  it("counts what a cancelled review spent", async () => {
+    await review(1.5, { status: "cancelled" as never });
+    expect((await monthSpend(workspaceId, NOW)).usd).toBe(1.5);
+  });
+
+  it("says in the alert whether reviews stop", async () => {
+    const detail = (usd: number, hardStop: boolean) =>
+      budgetEmail(budgetPayload({ id: "w", name: "Acme" }, monthStart(NOW), 90, { usd, unpricedCalls: 0 }, 10, hardStop)).text;
+    expect(detail(10, false)).toContain("Reviews keep running.");
+    expect(detail(9, true)).toContain("Automatic reviews stop once the budget is reached.");
+    expect(detail(10, true)).toContain("Automatic reviews are stopped until next month");
+
+    await target(["budget"]);
+    await prisma.workspace.update({ where: { id: workspaceId }, data: { monthlyBudgetUsd: 10, budgetHardStop: true } });
+    await review(9);
+    await runBudgetAlerts(NOW);
+    expect((await deliveries())[0]!.payload).toMatchObject({ hardStop: true });
+  });
+
+  it("stops only with the setting on, from exactly the budget, and starts again next month", async () => {
+    await setBudget(10);
+    await review(10);
+    expect(await budgetStopped(workspaceId, NOW)).toBe(false);
+    await prisma.workspace.update({ where: { id: workspaceId }, data: { budgetHardStop: true } });
+    expect(await budgetStopped(workspaceId, NOW)).toBe(true);
+    expect(await budgetStopped(workspaceId, new Date("2026-12-01T00:00:00Z"))).toBe(false);
+    await setBudget(10.01);
+    expect(await budgetStopped(workspaceId, NOW)).toBe(false);
   });
 
   it("starts again in a new month", async () => {
@@ -618,6 +648,28 @@ describe("/api/settings/budget", () => {
     expect(saved.body.monthlyBudgetUsd).toBe(25);
     const cleared = await request(app).put("/api/settings/budget").set("Cookie", cookie).send({ monthlyBudgetUsd: null });
     expect(cleared.body).toMatchObject({ monthlyBudgetUsd: null, percent: null });
+  });
+
+  it("saves the hard stop, keeps it when left out and drops it with the budget", async () => {
+    const put = (body: object) => request(app).put("/api/settings/budget").set("Cookie", cookie).send(body);
+    await review(10, { createdAt: new Date() });
+    expect((await put({ monthlyBudgetUsd: 10 })).body).toMatchObject({ hardStop: false, stopped: false });
+    expect((await put({ monthlyBudgetUsd: 10, hardStop: true })).body).toMatchObject({ hardStop: true, stopped: true });
+    expect((await put({ monthlyBudgetUsd: 20 })).body).toMatchObject({ hardStop: true, stopped: false });
+    expect((await put({ monthlyBudgetUsd: null, hardStop: true })).body).toMatchObject({ hardStop: false, stopped: false });
+    expect((await put({ monthlyBudgetUsd: 10 })).body.hardStop).toBe(false);
+  });
+
+  it("refuses to switch the hard stop on while a recently used model has no price", async () => {
+    const put = (body: object) => request(app).put("/api/settings/budget").set("Cookie", cookie).send(body);
+    await setBudget(10);
+    await review(0, { createdAt: new Date(), model: "openai/my-proxy", unpricedCalls: 1 });
+    const refused = await put({ monthlyBudgetUsd: 10, hardStop: true });
+    expect(refused.status).toBe(400);
+    expect(refused.body.errors.hardStop[0]).toContain("openai/my-proxy");
+    // Once on, changing the amount is not held up.
+    await prisma.workspace.update({ where: { id: workspaceId }, data: { budgetHardStop: true } });
+    expect((await put({ monthlyBudgetUsd: 20, hardStop: true })).status).toBe(200);
   });
 
   it("refuses an amount that is not positive", async () => {

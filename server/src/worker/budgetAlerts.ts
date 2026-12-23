@@ -89,8 +89,8 @@ export async function runBudgetAlertPage(
 // memberships, targets). FOR UPDATE would hold those inserts up for the whole
 // spend aggregation, and an open one would make this check skip the workspace.
 async function checkWorkspace(tx: Prisma.TransactionClient, workspaceId: string, now: Date): Promise<boolean> {
-  const [workspace] = await tx.$queryRaw<{ id: string; name: string; monthly_budget_usd: number | null }[]>`
-    SELECT id, name, monthly_budget_usd FROM workspaces
+  const [workspace] = await tx.$queryRaw<{ id: string; name: string; monthly_budget_usd: number | null; budget_hard_stop: boolean }[]>`
+    SELECT id, name, monthly_budget_usd, budget_hard_stop FROM workspaces
     WHERE id = ${workspaceId}::uuid
     FOR NO KEY UPDATE SKIP LOCKED
   `;
@@ -109,7 +109,7 @@ async function checkWorkspace(tx: Prisma.TransactionClient, workspaceId: string,
   );
   if (announce === null) return false;
 
-  const payload = budgetPayload({ id: workspace.id, name: workspace.name }, month, announce, spend, budget);
+  const payload = budgetPayload({ id: workspace.id, name: workspace.name }, month, announce, spend, budget, workspace.budget_hard_stop);
   const adminUserIds = mailer.configured() ? await adminRecipients(tx, workspaceId) : [];
   await tx.budgetAlert.create({
     data: {

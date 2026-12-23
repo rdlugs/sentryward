@@ -106,6 +106,9 @@ export interface BudgetPayload {
   budgetUsd: number;
   percent: number;
   unpricedCalls: number;
+  // Whether automatic reviews stop once the budget is reached. Absent on
+  // alerts queued before the setting existed.
+  hardStop?: boolean;
   url: string;
 }
 
@@ -1118,7 +1121,14 @@ function budgetHeadline(payload: BudgetPayload): string {
 }
 
 function budgetDetail(payload: BudgetPayload): string {
-  return `${usd(payload.spendUsd)} of ${usd(payload.budgetUsd)} in ${payload.month} (UTC). Reviews keep running.`;
+  return `${usd(payload.spendUsd)} of ${usd(payload.budgetUsd)} in ${payload.month} (UTC). ${budgetEffect(payload)}`;
+}
+
+function budgetEffect(payload: BudgetPayload): string {
+  if (!payload.hardStop) return "Reviews keep running.";
+  return payload.spendUsd >= payload.budgetUsd
+    ? "Automatic reviews are stopped until next month or until the budget is raised."
+    : "Automatic reviews stop once the budget is reached.";
 }
 
 // Null when every call this month had a price.

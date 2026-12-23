@@ -1,10 +1,15 @@
 import type { AgenticRequest, AgenticResponse, GenerateAgentic } from "../review/llm/agentic.ts";
 import type { Config } from "../review/config/schema.ts";
+import type { LlmUsage } from "../review/core/models.ts";
 import {
+  callUsage,
+  failedUsage,
   fallbackEntry,
   modelChain,
+  spentBy,
   type Generate,
   type GenerateRequest,
+  type GenerateResponse,
   type ModelTarget,
 } from "../review/llm/providers.ts";
 import type { Resolve } from "../lib/hostSafety.ts";
@@ -70,6 +75,35 @@ export function routedGenerate(byRoute: Map<string, Generate>, primary: string):
 export function routedGenerateAgentic(byRoute: Map<string, GenerateAgentic>, primary: string): GenerateAgentic {
   return async <T>(request: AgenticRequest<T>): Promise<AgenticResponse<T>> =>
     pick(byRoute, primary, request as GenerateRequest<unknown>)(request);
+}
+
+// Adds what every call through the result spent to `spent`, so a run cancelled
+// part-way still knows its cost. Counted per call rather than read off the
+// review's result: a fallback chain or a pass stopped by the cancel throws away
+// what its earlier attempts spent. The purpose is not told apart, since only
+// the per-model digest is kept (render/json.ts usageDigest).
+export function meteredGenerate(generate: Generate, spent: LlmUsage[]): Generate {
+  return (request) => metered(generate(request), spent);
+}
+
+export function meteredGenerateAgentic(generate: GenerateAgentic, spent: LlmUsage[]): GenerateAgentic {
+  return (request) => metered(generate(request), spent);
+}
+
+async function metered<R extends GenerateResponse<unknown>>(call: Promise<R>, spent: LlmUsage[]): Promise<R> {
+  try {
+    const response = await call;
+    spent.push(...failedUsage(response.failedAttempts ?? [], "review"), {
+      purpose: "review",
+      model: response.model,
+      ...callUsage(response),
+      latencyMs: response.latencyMs,
+    });
+    return response;
+  } catch (err) {
+    spent.push(...failedUsage(spentBy(err), "review"));
+    throw err;
+  }
 }
 
 // One call on the review chain (a thread answer, a rule suggestion, a

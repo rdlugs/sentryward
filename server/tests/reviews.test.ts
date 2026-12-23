@@ -558,6 +558,18 @@ describe("GET /api/reviews/stats cost", () => {
     expect(res.body.cost).toEqual({ usd: 1.75 });
   });
 
+  it("adds what a cancelled run spent without counting it as a run or listing it with findings", async () => {
+    await run(1, { usageByModel: { "anthropic/a": { calls: 1, inputTokens: 60, outputTokens: 6, cost: cost(1) } } });
+    await prisma.reviewJob.updateMany({ data: { status: "cancelled", verdict: null } });
+
+    const stats = await request(app).get("/api/reviews/stats").set("Cookie", cookie);
+    expect(stats.body).toMatchObject({ runs: 0, cost: { usd: 1 } });
+    for (const view of ["", "?view=changes"]) {
+      const list = await request(app).get(`/api/reviews${view}`).set("Cookie", cookie);
+      expect(list.body.reviews).toMatchObject([{ status: "cancelled", summary: null }]);
+    }
+  });
+
   it("counts the calls no price was known for, so the cost can read as unknown", async () => {
     await run(1, { usageByModel: { "openai/my-proxy": { calls: 2, inputTokens: 60, outputTokens: 6, unpricedCalls: 2 } } });
 

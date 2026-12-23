@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { BUDGET_STOP_REASON } from "../src/review/config/filters.ts";
 import { DEFAULT_CONFIG, type Config } from "../src/review/config/schema.ts";
 import { CREDENTIALS_REJECTED_REASON } from "../src/services/providers/credentials.ts";
 import { UnreadableTokenError } from "../src/services/providers/token.ts";
@@ -91,6 +92,10 @@ describe("errorKind", () => {
   it("points at the privacy policy for a blocked model", () => {
     const blocked = new PolicyViolation("workspace", "provider", "openai/gpt-5", "api.openai.com", ["anthropic"]);
     expect(errorKind("failed", blocked.message)).toBe("privacy");
+  });
+
+  it("points at the budget for a review its hard stop skipped", () => {
+    expect(errorKind("skipped", BUDGET_STOP_REASON)).toBe("budget");
   });
 
   it("blames the trigger settings for any other skip", () => {

@@ -1280,7 +1280,8 @@ There are six kinds:
   A budget alert has its own shape. `threshold` is the percentage announced
   (50, 75, 90, 100, or 110 with `overBudget: true`), `percent` the spend's
   share of the budget when it was queued, and `unpricedCalls` the month's
-  calls no price was known for (left out of `spendUsd`):
+  calls no price was known for (left out of `spendUsd`). `hardStop` is whether
+  automatic reviews stop once the budget is reached:
 
   ```json
   {
@@ -1293,6 +1294,7 @@ There are six kinds:
     "budgetUsd": 100,
     "percent": 92,
     "unpricedCalls": 0,
+    "hardStop": false,
     "url": "https://sentryward.example.com/usage"
   }
   ```
@@ -1578,13 +1580,24 @@ model.
 ### Monthly budget
 
 Workspace admins can set a monthly budget in USD under **Prices and budget**
-on the LLM Connections page. It only notifies: reviews never stop or slow down
-because of it.
+on the LLM Connections page. By default it only notifies: reviews never stop or
+slow down because of it, unless the hard stop is turned on.
 
 - **What counts:** the spend is this calendar month's (UTC) estimated review
   cost, summed from the costs reviews recorded when they ran, the same figures
-  as the Usage page. Superseded, skipped and cancelled reviews don't count, and
-  neither do replies to findings.
+  as the Usage page. A cancelled review counts what its model calls had cost
+  when it was stopped (a call cut off mid-answer reports no tokens, so it adds
+  nothing). Superseded and skipped reviews don't count, and neither do replies
+  to findings or rule suggestions.
+- **Hard stop** (off by default): **Stop automatic reviews at the budget** skips
+  automatic reviews (opened changes and pushes) once the month's spend reaches
+  the budget, with the reason on the review. Reviews someone asks for still run:
+  from the dashboard, a re-run, or `/sentryward review` where commands are on,
+  including a request for a commit whose automatic review is still waiting. It
+  lifts when a new month starts or the budget is raised; skipped changes are
+  reviewed on their next push or on request. Reviews already running when the
+  budget is reached finish, so the spend can end up over it. Removing the
+  budget turns the hard stop off.
 - **Alerts:** at 50, 75, 90 and 100% of the budget, and an over-budget alert
   once the spend passes 110%. Each goes out at most once a month. When several
   thresholds are crossed at once (a budget set mid-month, or one costly
@@ -1602,10 +1615,11 @@ because of it.
   queued with the alert, so a worker restart cannot lose it, and a failed one
   is retried 5 minutes later (up to 5 attempts) until the month ends. The
   worker checks every 5 minutes.
-- **Prices first:** a budget can only be switched on once every model the
+- **Prices first:** a budget, or its hard stop, can only be switched on once every model the
   workspace's reviews called in the last 90 days has a price (built-in or the
   workspace's own), since an unpriced call adds nothing to the spend. If a
-  review later calls an unpriced model, alerts keep running, and the card and
+  review later calls an unpriced model, alerts keep running (they and the hard
+  stop may come late), and the card and
   each alert say how many calls the spend leaves out.
 
 The card shows the spend against the budget, the alerts sent this month and
@@ -2513,9 +2527,10 @@ Once an hour the worker:
 
 - **Prunes reviews** older than the period, in batches of 500 rows so it never
   holds long locks:
-  - Superseded, skipped and cancelled reviews that finished more than that many
-    days ago are deleted.
-  - Older completed, partial and failed ones have their stored result, resolved
+  - Superseded and skipped reviews, and cancelled ones that made no model calls,
+    that finished more than that many days ago are deleted.
+  - Older completed, partial and failed ones, and cancelled ones that made model
+    calls (so what they cost still counts), have their stored result, resolved
     configuration and publication record cleared. Those keep their row, status,
     verdict and summary, so the reviews list, stats and findings list are
     unaffected, while the review page says the full result has expired and its
@@ -2528,9 +2543,9 @@ Once an hour the worker:
     ignored a while ago) keeps its row but loses its full details.
   - Failed reviews that stored nothing are left as they are, so they still show
     their error.
-  - Because cancelled reviews are deleted, a change cancelled or closed more
-    than the window ago and later reopened at the same commit is reviewed
-    again.
+  - Because a review cancelled before any model call is deleted, a change
+    whose review was cancelled that way more than the window ago and later
+    reopened at the same commit is reviewed again.
 - **Purges inactive changes**: changes that have had no activity of any kind
   (reviews, findings seen, ignored or resolved, replies) for longer than the
   period have their findings, posted-comment records and finished thread
@@ -2906,7 +2921,7 @@ Workspace owners and admins only. See [Rule suggestions](#rule-suggestions).
 | PUT    | `/api/settings/model-prices` | Workspace admins: `{ model, input, output, cached?, cacheWrite?, reasoning? }`, saves (or replaces) the price for `model`; applies to reviews from then on |
 | DELETE | `/api/settings/model-prices/:id` | Workspace admins: removes a price |
 | GET    | `/api/settings/budget` | The monthly budget and this month's spend (see below) |
-| PUT    | `/api/settings/budget` | Workspace admins: `{ monthlyBudgetUsd }`, a positive amount up to 1,000,000, or `null` to remove the budget; 400 when switching one on while a model used in the last 90 days has no price |
+| PUT    | `/api/settings/budget` | Workspace admins: `{ monthlyBudgetUsd, hardStop? }`, a positive amount up to 1,000,000, or `null` to remove the budget and its hard stop; `hardStop` left out keeps the saved setting; 400 when switching either on while a model used in the last 90 days has no price |
 
 - `POST .../test` returns `{ result }` with latency and token usage, or
   `ok: false` with a `reason` (`revoked`, `model`, `unreachable`, `output`) and
@@ -2923,9 +2938,10 @@ Workspace owners and admins only. See [Rule suggestions](#rule-suggestions).
   (USD per million tokens); `models` are those its reviews called in the last 90
   days with their built-in price and the price reviews get now, workspace prices
   included (`builtIn`, `price`; `null` when unknown).
-- `GET /api/settings/budget`: `{ monthlyBudgetUsd, month, spendUsd, percent,
+- `GET /api/settings/budget`: `{ monthlyBudgetUsd, hardStop, stopped, month, spendUsd, percent,
   unpricedCalls, unpricedModels, alertsSent, budgetTargets, adminEmail }`.
-  `monthlyBudgetUsd` and `percent` are `null` with no budget; `month` is the
+  `monthlyBudgetUsd` and `percent` are `null` with no budget; `hardStop` is
+  the setting and `stopped` whether it is skipping automatic reviews now; `month` is the
   current UTC month (`2026-11`); `alertsSent` are `{ threshold, at }` for this
   month; `budgetTargets` counts active targets listening for the Budget event;
   `adminEmail` is whether owners and admins are mailed each alert. `PUT`

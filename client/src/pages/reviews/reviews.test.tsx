@@ -1940,6 +1940,26 @@ describe("Review detail page", () => {
     expect(await screen.findByText(/\.sentryward\.yaml sets some of its trigger settings/)).toBeInTheDocument()
   })
 
+  it("points at the budget for a review its hard stop skipped", async () => {
+    mockApi({
+      [`GET /api/reviews/${detail.id}`]: {
+        review: {
+          ...detail,
+          status: "skipped",
+          verdict: null,
+          result: null,
+          error: "Automatic reviews are stopped",
+          errorKind: "budget",
+        },
+      },
+    })
+    renderWithProviders(<App />, { route: `/reviews/${detail.id}?view=overview` })
+
+    const alert = await screen.findByRole("alert")
+    expect(within(alert).getByRole("link", { name: "Open the budget" })).toHaveAttribute("href", "/llm-connections?tab=prices")
+    expect(within(alert).getByRole("button", { name: "Re-run" })).toBeInTheDocument()
+  })
+
   it("offers no re-run while the repository's reviews are turned off", async () => {
     mockApi({
       [`GET /api/reviews/${detail.id}`]: {

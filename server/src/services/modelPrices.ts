@@ -42,7 +42,7 @@ export async function recentModels(
     ) u
     WHERE c.workspace_id = ${workspaceId}::uuid
       AND j.created_at >= ${new Date(now.getTime() - RECENT_DAYS * 86_400_000)}
-      AND j.status::text NOT IN ('superseded', 'skipped', 'cancelled')
+      AND j.status::text NOT IN ('superseded', 'skipped')
       AND (COALESCE((u.value->>'inputTokens')::numeric, 0) > 0
            OR COALESCE((u.value->>'outputTokens')::numeric, 0) > 0)
   `;

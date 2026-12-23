@@ -10,6 +10,10 @@ export const BUDGET_KEY = ["budget"]
 export interface Budget {
   // Null is no budget.
   monthlyBudgetUsd: number | null
+  // Skip automatic reviews once the spend reaches the budget.
+  hardStop: boolean
+  // Whether they are being skipped now.
+  stopped: boolean
   // "2026-11"
   month: string
   spendUsd: number
@@ -17,8 +21,8 @@ export interface Budget {
   percent: number | null
   // Calls this month no price was known for; the spend leaves them out.
   unpricedCalls: number
-  // Models recent reviews called that have no price. A budget cannot be
-  // switched on while there are any.
+  // Models recent reviews called that have no price. A budget cannot be set
+  // or its hard stop switched on while there are any.
   unpricedModels: string[]
   // Thresholds announced this month; 110 is the over-budget alert.
   alertsSent: { threshold: number; at: string }[]
@@ -35,8 +39,8 @@ export function useBudget() {
 export function useSaveBudget() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (monthlyBudgetUsd: number | null) =>
-      api<Budget>("/settings/budget", { method: "PUT", body: JSON.stringify({ monthlyBudgetUsd }) }),
+    mutationFn: (settings: { monthlyBudgetUsd: number | null; hardStop?: boolean }) =>
+      api<Budget>("/settings/budget", { method: "PUT", body: JSON.stringify(settings) }),
     onSuccess: (data) => queryClient.setQueryData(BUDGET_KEY, data),
   })
 }
