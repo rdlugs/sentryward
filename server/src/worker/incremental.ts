@@ -9,7 +9,7 @@ import type { ForgeAdapter } from "../review/forge/types.ts";
 import type { Increment } from "../review/pipeline.ts";
 
 export interface IncrementInput {
-  job: Pick<ReviewJob, "id" | "repositoryId" | "number" | "trigger" | "event">;
+  job: Pick<ReviewJob, "id" | "repositoryId" | "number" | "trigger" | "event" | "requestedBy">;
   project: string;
   changeSet: ChangeSet;
   config: Config;
@@ -92,6 +92,7 @@ export async function incrementFor({
   cache,
   warnings,
 }: IncrementInput): Promise<Increment | undefined> {
+  if (job.requestedBy && honoursRequest(job.requestedBy, config)) return undefined;
   if (job.trigger !== "webhook" || job.event !== "push" || config.triggers.fullReviewOnPush) return undefined;
 
   // The latest review that ran speaks for the change: findings were last
@@ -184,4 +185,10 @@ export async function incrementFor({
     carried: previous.findings.filter((finding) => !paths.has(finding.file)),
     carriedAreas: previous.walkthrough?.riskyAreas?.filter((area) => area.via) ?? [],
   };
+}
+
+// Whether a request stamped on a push job (see enqueue) is honoured: a review
+// command only while commands are on, as skipReason treats a comment job.
+export function honoursRequest(requestedBy: ReviewJob["trigger"], config: { triggers: { command: boolean } }): boolean {
+  return requestedBy === "manual" || (requestedBy === "comment" && config.triggers.command);
 }

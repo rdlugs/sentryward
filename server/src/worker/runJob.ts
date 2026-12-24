@@ -60,7 +60,7 @@ import { CLOSE_CHECK_INTERVAL_MS, watchForClose } from "./closeWatch.ts";
 import { configuredTargets, resolveRoutes, routeKey, targetLabel, uniqueTargets, type LlmCredentials } from "./llmRoutes.ts";
 import { guardRoutes, routedGenerate, routedGenerateAgentic } from "./llmStack.ts";
 import { pushBurst } from "./burst.ts";
-import { incrementFor } from "./incremental.ts";
+import { honoursRequest, incrementFor } from "./incremental.ts";
 import { holdChangeLock, type HeldLock } from "../lib/changeLock.ts";
 import { progressRecorder, reviewSteps, type ProgressRecorder, type WriteProgress } from "./progress.ts";
 import {
@@ -1043,8 +1043,4 @@ async function pausedSkipAnswered(
   }
 }
 
-// Whether a request stamped on a push job (see enqueue) is honoured: a review
-// command only while commands are on, as skipReason treats a comment job.
-function honoursRequest(requestedBy: ReviewJob["trigger"], config: { triggers: { command: boolean } }): boolean {
-  return requestedBy === "manual" || (requestedBy === "comment" && config.triggers.command);
-}
+
