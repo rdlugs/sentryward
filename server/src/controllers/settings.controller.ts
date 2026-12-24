@@ -28,7 +28,7 @@ import { probeModel } from "../services/llmProbe.ts";
 import { auditedGenerate, recordSpent } from "../services/llmAudit.ts";
 import { checkModel, connectionTarget, policyFor, targetOf, type LlmTarget } from "../services/privacyPolicy.ts";
 import { assertEmailAvailable, emailTaken, isRecordNotFound, isUniqueViolation } from "../services/users.ts";
-import { personalWorkspaceConnections, releaseWorkspaces, removeWebhooksFor } from "../services/workspaces.ts";
+import { personalWorkspaceConnections, preloadGitLabOAuthTokens, releaseWorkspaces, removeWebhooksFor } from "../services/workspaces.ts";
 import { assertPasswordLogin, clearAuthCookie, publicUser, setAuthCookie } from "./auth.controller.ts";
 
 const SERVER_KEYS: Record<ProviderName, boolean> = {
@@ -452,6 +452,7 @@ export async function deleteAccount(req: Request, res: Response) {
   if (existing.passwordHash === null && email?.toLowerCase() !== existing.email.toLowerCase()) {
     throw new HttpError(400, "Validation failed", { email: ["Type your account's email to confirm"] });
   }
+  const oauthTokens = await preloadGitLabOAuthTokens(user.id);
   const cascaded = await prisma.$transaction(async (tx) => {
     if (user.role === "admin" && (await tx.user.count()) > 1) {
       await assertAnotherAdminRemains(tx, user.id);
@@ -461,7 +462,7 @@ export async function deleteAccount(req: Request, res: Response) {
     await tx.user.delete({ where: { id: user.id } });
     return [...personal, ...teams];
   });
-  await removeWebhooksFor(cascaded);
+  await removeWebhooksFor(cascaded, oauthTokens);
   clearAuthCookie(res);
   res.status(204).end();
 }

@@ -507,4 +507,54 @@ describe("deleting accounts", () => {
     expect(await prisma.workspace.count({ where: { id: teamId } })).toBe(0);
     expect(stub.calls.map((call) => call.method)).toEqual(["DELETE"]);
   });
+
+  it("removes GitLab OAuth webhooks when an account is deleted", async () => {
+    await prisma.membership.deleteMany({ where: { userId: member.user.id, workspaceId: teamId } });
+    const connection = await prisma.forgeConnection.create({
+      data: {
+        workspaceId: owner.workspace.id,
+        createdById: owner.user.id,
+        provider: "gitlab",
+        host: "gitlab.com",
+        kind: "oauth",
+        accountLogin: "owner",
+        encryptedToken: encrypt("oauth-access"),
+        encryptedRefreshToken: encrypt("oauth-refresh"),
+        tokenExpiresAt: new Date(Date.now() + 3600_000),
+      },
+    });
+    await prisma.repository.create({
+      data: {
+        connectionId: connection.id,
+        provider: "gitlab",
+        host: "gitlab.com",
+        fullPath: "owner/oauth-repo",
+        externalId: "19",
+        defaultBranch: "main",
+        enabled: true,
+        webhookId: "900",
+        encryptedWebhookSecret: encrypt("secret"),
+      },
+    });
+    const calls: Array<{ method: string; url: string; auth: string | null }> = [];
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers);
+      calls.push({ method: init?.method ?? "GET", url, auth: headers.get("authorization") });
+      return new Response(null, { status: 204 });
+    });
+    const { hashPassword } = await import("../src/lib/password.ts");
+    await prisma.user.update({ where: { id: owner.user.id }, data: { passwordHash: await hashPassword("pw") } });
+
+    const res = await request(app).delete("/api/settings/account").set("Cookie", owner.cookie).send({ password: "pw" });
+
+    expect(res.status).toBe(204);
+    expect(calls).toEqual([
+      {
+        method: "DELETE",
+        url: "https://gitlab.com/api/v4/projects/19/hooks/900",
+        auth: "Bearer oauth-access",
+      },
+    ]);
+  });
 });

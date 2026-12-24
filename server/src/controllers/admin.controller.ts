@@ -5,7 +5,7 @@ import { assertAnotherAdminRemains } from "../services/admins.ts";
 import { createInvite, publicInvite, resendInvite } from "../services/invites.ts";
 import { ADMIN_RESET_TTL_MS, createPasswordReset } from "../services/passwordResets.ts";
 import { assertEmailAvailable, emailTaken, isUniqueViolation } from "../services/users.ts";
-import { personalWorkspaceConnections, releaseWorkspaces, removeWebhooksFor } from "../services/workspaces.ts";
+import { personalWorkspaceConnections, preloadGitLabOAuthTokens, releaseWorkspaces, removeWebhooksFor } from "../services/workspaces.ts";
 import type { Prisma } from "../generated/prisma/client.ts";
 import {
   createInviteSchema,
@@ -75,6 +75,7 @@ export async function deleteUser(req: Request, res: Response) {
     throw new HttpError(400, "Delete your own account from Settings");
   }
 
+  const oauthTokens = await preloadGitLabOAuthTokens(id);
   const cascaded = await prisma.$transaction(async (tx) => {
     const target = await tx.user.findUnique({ where: { id }, select: { role: true } });
     if (!target) {
@@ -88,7 +89,7 @@ export async function deleteUser(req: Request, res: Response) {
     await tx.user.delete({ where: { id } });
     return [...personal, ...teams];
   });
-  await removeWebhooksFor(cascaded);
+  await removeWebhooksFor(cascaded, oauthTokens);
   res.status(204).end();
 }
 

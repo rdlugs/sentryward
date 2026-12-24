@@ -3,6 +3,8 @@ import { HttpError } from "../lib/httpError.ts";
 import { atLeast } from "../lib/workspaceRoles.ts";
 import { prisma } from "../lib/prisma.ts";
 import type { Prisma, WorkspaceRole } from "../generated/prisma/client.ts";
+import { GitLabAdapter } from "../review/forge/gitlab.ts";
+import { gitlabAccessToken } from "./gitlabOAuth.ts";
 import { removeWebhook } from "./webhooks.ts";
 
 export const WORKSPACE_HEADER = "x-sentryward-workspace";
@@ -164,12 +166,61 @@ export async function personalWorkspaceConnections(
   });
 }
 
+// Resolves access tokens for GitLab OAuth connections in workspaces that may
+// cascade when `userId` is deleted, before the deleting transaction removes
+// the connection rows (best effort so an unreachable forge cannot block delete).
+export async function preloadGitLabOAuthTokens(userId: string): Promise<Map<string, string>> {
+  const tokens = new Map<string, string>();
+  const connections = await prisma.forgeConnection.findMany({
+    where: {
+      provider: "gitlab",
+      kind: "oauth",
+      repositories: { some: { webhookId: { not: null } } },
+      workspace: {
+        OR: [
+          { personalOwnerId: userId },
+          { memberships: { some: { userId } } },
+        ],
+      },
+    },
+    select: { id: true },
+  });
+  for (const connection of connections) {
+    try {
+      tokens.set(connection.id, await gitlabAccessToken(connection.id));
+    } catch {
+      // Best effort: account deletion still proceeds if token refresh fails.
+    }
+  }
+  return tokens;
+}
+
 // Call after the transaction that deleted these workspaces has committed,
 // with the connections `releaseWorkspaces`/`personalWorkspaceConnections`
 // returned. Best effort: a hook left behind only delivers events Sentryward
 // then ignores.
-export async function removeWebhooksFor(connections: CascadedConnection[]): Promise<void> {
+export async function removeWebhooksFor(
+  connections: CascadedConnection[],
+  oauthTokens: ReadonlyMap<string, string> = new Map(),
+): Promise<void> {
   for (const connection of connections) {
+    if (connection.provider === "gitlab" && connection.kind === "oauth") {
+      const token = oauthTokens.get(connection.id);
+      if (!token) continue;
+      const adapter = new GitLabAdapter({
+        host: connection.host,
+        token: async () => token,
+        oauth: true,
+        selfLogin: connection.accountLogin,
+      });
+      for (const repo of connection.repositories) {
+        if (!repo.webhookId) continue;
+        await adapter.deleteHook(repo, repo.webhookId).catch((err: unknown) => {
+          console.warn(`Could not remove ${repo.provider} hook ${repo.webhookId} from ${repo.fullPath}`, err);
+        });
+      }
+      continue;
+    }
     for (const repo of connection.repositories) {
       await removeWebhook(repo, connection).catch(() => undefined);
     }
