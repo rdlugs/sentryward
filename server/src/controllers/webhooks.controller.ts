@@ -85,6 +85,25 @@ export async function githubWebhook(req: Request, res: Response) {
     return res.status(202).json({ outcome: "repositories_added", repositories: count });
   }
 
+  if (
+    event === "repository" &&
+    (payload.action === "renamed" || payload.action === "transferred") &&
+    payload.repository?.id &&
+    payload.repository.full_name &&
+    payload.installation?.id
+  ) {
+    const { count } = await prisma.repository.updateMany({
+      where: {
+        provider: "github",
+        externalId: String(payload.repository.id),
+        fullPath: { not: payload.repository.full_name },
+        connection: { installationId: String(payload.installation.id) },
+      },
+      data: { fullPath: payload.repository.full_name },
+    });
+    return res.status(202).json({ outcome: "repository_renamed", repositories: count });
+  }
+
   if (!isGithubReviewEvent(event, payload)) return res.status(202).json({ outcome: "ignored" });
   if (!payload.repository || !payload.installation) throw new HttpError(400, "Missing repository or installation");
 

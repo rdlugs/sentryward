@@ -39,7 +39,7 @@ export class AppUninstalledError extends HttpError {
 export interface GitHubPayload {
   action?: string;
   installation?: { id: number };
-  repository?: { id: number };
+  repository?: { id: number; full_name?: string };
   // installation_repositories events only.
   repositories_added?: { id: number }[];
   repositories_removed?: { id: number }[];
@@ -203,6 +203,14 @@ export async function handleGithubEvent(
   // X-GitHub-Delivery, to correlate logs with the forge's delivery record.
   deliveryId?: string,
 ): Promise<WebhookOutcome> {
+  const newPath = payload.repository?.full_name;
+  if (newPath && newPath !== repo.fullPath && String(payload.repository?.id) === repo.externalId) {
+    await prisma.repository.updateMany({
+      where: { id: repo.id, fullPath: { not: newPath } },
+      data: { fullPath: newPath },
+    });
+    repo.fullPath = newPath;
+  }
   if (isPullRequestClose(event, payload)) {
     const pull = payload.pull_request!;
     const cancelled = await cancelQueuedForClosedChange(repo, pull.number);

@@ -1,5 +1,6 @@
 import { HttpError } from "../../lib/httpError.ts";
 import { once } from "../../lib/once.ts";
+import { prisma } from "../../lib/prisma.ts";
 import { parseJson, parseReviewCommand, REMEMBER_COMMAND, REVIEW_COMMAND, safeEqual } from "../../lib/webhook.ts";
 import type { ForgeConnection } from "../../generated/prisma/client.ts";
 import { GitLabAdapter } from "../../review/forge/gitlab.ts";
@@ -19,6 +20,7 @@ const DEVELOPER = 30;
 interface GitLabPayload {
   object_kind?: string;
   user?: { id: number; username?: string };
+  project?: { id?: number; path_with_namespace?: string };
   object_attributes?: {
     id?: number;
     action?: string;
@@ -90,6 +92,14 @@ export const gitlabProvider: ProviderDefinition = {
       const event = header("x-gitlab-event");
       const payload = parseJson<GitLabPayload>(raw);
       const attrs = payload.object_attributes ?? {};
+      const newPath = payload.project?.path_with_namespace;
+      if (newPath && newPath !== repo.fullPath && (!payload.project?.id || String(payload.project.id) === repo.externalId)) {
+        await prisma.repository.updateMany({
+          where: { id: repo.id, fullPath: { not: newPath } },
+          data: { fullPath: newPath },
+        });
+        repo.fullPath = newPath;
+      }
 
       if (event === "Merge Request Hook" && (attrs.action === "close" || attrs.action === "merge") && attrs.iid) {
         const cancelled = await cancelQueuedForClosedChange(repo, attrs.iid);
