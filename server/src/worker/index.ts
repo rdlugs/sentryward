@@ -58,6 +58,8 @@ let budgetCursor: string | null = null;
 const RULE_SUGGESTIONS_INTERVAL_MS = 10 * 60 * 1000;
 let lastSuggestAt = 0;
 let suggesting: Promise<void> | null = null;
+let adminMailing: Promise<void> | null = null;
+let housekeeping: Promise<void> | null = null;
 
 // Claims are awaited one at a time; the work itself runs in the background up
 // to WORKER_CONCURRENCY jobs. Replies to inline threads and remember requests share the slots and
@@ -252,7 +254,7 @@ async function drain(): Promise<void> {
   const deadline = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => resolve("timeout"), env.WORKER_SHUTDOWN_DRAIN_MS);
   });
-  const pending = () => [...running, ...deliveries, ...(suggesting ? [suggesting] : []), ...(reacting ? [reacting] : [])];
+  const pending = () => [...running, ...deliveries, ...(suggesting ? [suggesting] : []), ...(reacting ? [reacting] : []), ...(adminMailing ? [adminMailing] : []), ...(housekeeping ? [housekeeping] : [])];
   const outcome = await Promise.race([Promise.allSettled(pending()), deadline]);
   clearTimeout(timer);
   if (outcome !== "timeout") return;
@@ -299,38 +301,46 @@ async function loop(): Promise<void> {
     } catch (err) {
       console.error("[worker] budget alerts failed", err);
     }
-    // Every poll, like dispatch, and one batch at a time: an alert announced
-    // above is mailed now, and failed sends wait out their stale lock.
-    try {
-      await sendAdminEmails(new Date());
-    } catch (err) {
-      // What was claimed stays locked until the lock goes stale, then is retried.
-      console.error("[notify] budget emails failed", err);
+    // One batch at a time in the background so slow SMTP never delays claims.
+    if (!adminMailing && !stopping) {
+      adminMailing = sendAdminEmails(new Date())
+        .then(() => undefined)
+        .catch((err) => console.error("[notify] budget emails failed", err))
+        .finally(() => {
+          adminMailing = null;
+        });
     }
     try {
       await dispatchDeliveries();
     } catch (err) {
       console.error("[worker] notification deliveries failed", err);
     }
-    // Apply, then sweep, then prune: a merge must reach the backlog while its
-    // findings exist (retention also waits for a recorded merge to be applied).
-    try {
-      await applyBacklogMerges();
-    } catch (err) {
-      console.error("[worker] applying backlog merges failed", err);
-    }
-    try {
-      await sweepBacklog();
-    } catch (err) {
-      console.error("[worker] backlog sweep failed", err);
-    }
-    // After the backlog sweep, which records the closes this reads by. Starts
-    // in the background and handles its own errors.
-    readReactions();
-    try {
-      await prune();
-    } catch (err) {
-      console.error("[worker] retention failed", err);
+    // Apply, then sweep, then prune in one background task so slow forge or
+    // DB housekeeping never stalls review claims or shutdown polling.
+    if (!housekeeping && !stopping) {
+      housekeeping = (async () => {
+        try {
+          await applyBacklogMerges();
+        } catch (err) {
+          console.error("[worker] applying backlog merges failed", err);
+        }
+        if (stopping) return;
+        try {
+          await sweepBacklog();
+        } catch (err) {
+          console.error("[worker] backlog sweep failed", err);
+        }
+        if (stopping) return;
+        // After the backlog sweep, which records the closes this reads by.
+        readReactions();
+        try {
+          await prune();
+        } catch (err) {
+          console.error("[worker] retention failed", err);
+        }
+      })().finally(() => {
+        housekeeping = null;
+      });
     }
     // Starts in the background and handles its own errors.
     suggestRules();
