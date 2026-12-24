@@ -147,7 +147,7 @@ export const gitlabProvider: ProviderDefinition = {
       const note = attrs.note ?? "";
       const review = REVIEW_COMMAND.test(note);
       const remember = REMEMBER_COMMAND.test(note);
-      if (event === "Note Hook" && attrs.noteable_type === "MergeRequest" && (review || remember)) {
+      if (event === "Note Hook" && attrs.noteable_type === "MergeRequest" && attrs.action !== "update" && (review || remember)) {
         const mr = payload.merge_request;
         const user = payload.user;
         if (!mr || !user) return { body: { outcome: "ignored" } };

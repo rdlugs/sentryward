@@ -1225,4 +1225,27 @@ describe("replies on inline threads", () => {
     await prisma.threadReply.deleteMany();
     expect((await sendGitlab(repo.id, "Note Hook", diffNote("Why?"))).body.outcome).toBe("not_allowed");
   });
+
+  it("ignores edited GitLab /sentryward review notes while still accepting create and missing action", async () => {
+    const repo = await gitlabRepo();
+    vi.stubGlobal(
+      "fetch",
+      fetchStub([
+        { method: "GET", url: /\/members\/all\/42$/, status: 200, body: { access_level: 30 } },
+      ]).fetch,
+    );
+    const notePayload = (action?: string, sha = "abc123") => ({
+      object_kind: "note",
+      user: { id: 42, username: "dev" },
+      object_attributes: { noteable_type: "MergeRequest", note: "/sentryward review", ...(action ? { action } : {}) },
+      merge_request: { iid: 9, last_commit: { id: sha } },
+    });
+
+    expect((await sendGitlab(repo.id, "Note Hook", notePayload("update", "sha-edit"))).body.outcome).toBe("ignored");
+    expect(await prisma.reviewJob.count({ where: { repositoryId: repo.id } })).toBe(0);
+
+    expect((await sendGitlab(repo.id, "Note Hook", notePayload("create", "sha-create"))).body.outcome).toBe("queued");
+    expect((await sendGitlab(repo.id, "Note Hook", notePayload(undefined, "sha-legacy"))).body.outcome).toBe("queued");
+    expect(await prisma.reviewJob.count({ where: { repositoryId: repo.id } })).toBe(2);
+  });
 });
