@@ -8,6 +8,7 @@ import type { ChangeDetails } from "../src/review/forge/types.ts";
 import {
   applyMerge,
   applyPendingMerges,
+  resetMergeFailureBackoff,
   backlogTransitions,
   patchTouches,
   recordChangeState,
@@ -646,5 +647,40 @@ describe("/api/backlog", () => {
     expect((await request(app).get("/api/backlog/stats").set("Cookie", cookie)).body.open).toBe(1);
     expect((await request(app).get(`/api/backlog/${item!.id}`).set("Cookie", cookie)).status).toBe(404);
     expect((await request(app).patch(`/api/backlog/${item!.id}`).set("Cookie", cookie).send({ state: "open" })).status).toBe(404);
+  });
+});
+
+
+describe("applyPendingMerges failure backoff", () => {
+  it("backs off failing merges so a newer healthy merge is still applied", async () => {
+    resetMergeFailureBackoff();
+    try {
+      const base = new Date("2026-11-18T12:00:00Z");
+      const failing = Array.from({ length: 25 }, (_, i) => 100 + i);
+      for (const [i, num] of failing.entries()) {
+        await record(num, new Date(base.getTime() + i * 1000));
+      }
+      await finding(200, "fp-healthy");
+      await record(200, new Date(base.getTime() + 30_000));
+
+      const realTx = prisma.$transaction.bind(prisma);
+      let call = 0;
+      const spy = vi.spyOn(prisma, "$transaction").mockImplementation(((fn: unknown, ...rest: unknown[]) => {
+        call++;
+        if (call <= 25) {
+          return Promise.reject(new Error("boom"));
+        }
+        return (realTx as (...args: unknown[]) => unknown)(fn, ...rest);
+      }) as typeof prisma.$transaction);
+      try {
+        expect((await applyPendingMerges({ now: base })).failed).toBe(25);
+        const second = await applyPendingMerges({ now: new Date(base.getTime() + 60_000) });
+        expect(second).toMatchObject({ applied: 1, promoted: 1, failed: 0 });
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
+      resetMergeFailureBackoff();
+    }
   });
 });

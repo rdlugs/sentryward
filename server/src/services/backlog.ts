@@ -411,11 +411,36 @@ export interface ApplyResult {
   failed: number;
 }
 
+const MERGE_FAILURE_BASE_MS = 5 * 60 * 1000;
+const MERGE_FAILURE_MAX_MS = 6 * 60 * 60 * 1000;
+const MAX_MERGE_APPLY_ATTEMPTS = 5;
+
+const mergeFailures = new Map<string, { attempts: number; nextAt: number }>();
+
+export function resetMergeFailureBackoff(): void {
+  mergeFailures.clear();
+}
+
+function mergeKey(repositoryId: string, number: number): string {
+  return `${repositoryId}:${number}`;
+}
+
 // Applies recorded merges, oldest first, skipping a change while a review of
 // it is queued or running: that review syncs the change's findings when it
 // finishes, and the merge must promote those, not the ones before it. A trial
 // syncs no findings, so there is nothing to wait for.
-export async function applyPendingMerges({ batchSize = 25 }: { batchSize?: number } = {}): Promise<ApplyResult> {
+// Changes that fail back off exponentially (and pause after 5 attempts in this
+// process) so a full batch of failing merges cannot starve newer ones.
+export async function applyPendingMerges({
+  batchSize = 25,
+  now = new Date(),
+}: { batchSize?: number; now?: Date } = {}): Promise<ApplyResult> {
+  const nowMs = now.getTime();
+  const skipped = new Set(
+    [...mergeFailures.entries()]
+      .filter(([, state]) => state.attempts >= MAX_MERGE_APPLY_ATTEMPTS || state.nextAt > nowMs)
+      .map(([key]) => key),
+  );
   const pending = await prisma.$queryRaw<{ repository_id: string; number: number }[]>`
     SELECT s.repository_id, s.number
     FROM change_states s
@@ -426,19 +451,37 @@ export async function applyPendingMerges({ batchSize = 25 }: { batchSize?: numbe
           AND j.trial = false
       )
     ORDER BY s.closed_at NULLS LAST, s.checked_at
-    LIMIT ${batchSize}
+    LIMIT ${batchSize + skipped.size}
   `;
+  const eligible = pending
+    .filter((row) => !skipped.has(mergeKey(row.repository_id, row.number)))
+    .slice(0, batchSize);
   const out: ApplyResult = { applied: 0, promoted: 0, resolved: 0, failed: 0 };
-  for (const { repository_id: repositoryId, number } of pending) {
+  for (const { repository_id: repositoryId, number } of eligible) {
+    const key = mergeKey(repositoryId, number);
     try {
       const outcome = await applyMerge(repositoryId, number);
+      mergeFailures.delete(key);
       if (!outcome) continue;
       out.applied++;
       out.promoted += outcome.promoted;
       out.resolved += outcome.fixed + outcome.invalidated;
     } catch (err) {
       out.failed++;
-      console.error("[backlog] could not apply the merge of change %d in %s", number, repositoryId, err);
+      const attempts = (mergeFailures.get(key)?.attempts ?? 0) + 1;
+      const delay = Math.min(MERGE_FAILURE_MAX_MS, MERGE_FAILURE_BASE_MS * 2 ** (attempts - 1));
+      mergeFailures.set(key, { attempts, nextAt: nowMs + delay });
+      if (attempts >= MAX_MERGE_APPLY_ATTEMPTS) {
+        console.error(
+          "[backlog] giving up on merge of change %d in %s after %d attempts",
+          number,
+          repositoryId,
+          attempts,
+          err,
+        );
+      } else {
+        console.error("[backlog] could not apply the merge of change %d in %s", number, repositoryId, err);
+      }
     }
   }
   return out;
