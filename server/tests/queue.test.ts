@@ -16,6 +16,7 @@ import {
   enqueueTrial,
   fail,
   DISABLED_REASON,
+  QUEUE_FULL_REASON,
   heartbeat,
   recordProgress,
   recordTitle,
@@ -1020,11 +1021,23 @@ describe("enqueueFromWebhook", () => {
     expect(jobs.filter((j) => j.status === "superseded")).toHaveLength(4);
   });
 
-  it("stops queueing once a repository's queue is full", async () => {
+  it("records a skipped job when a repository's queue is full", async () => {
     for (let n = 1; n <= 10; n++) await job(`s${n}`, n);
     expect(await enqueueFromWebhook({ repositoryId, number: 99, headSha: "z", trigger: "webhook" })).toEqual({
       queued: false,
       reason: "queue_full",
+    });
+
+    const skipped = await prisma.reviewJob.findFirstOrThrow({ where: { repositoryId, number: 99, headSha: "z" } });
+    expect(skipped).toMatchObject({ status: "skipped", verdict: null, error: QUEUE_FULL_REASON });
+    expect(skipped.finishedAt).not.toBeNull();
+
+    // Once there is room, a later delivery of the same head is still queued.
+    const oldest = await prisma.reviewJob.findFirstOrThrow({ where: { repositoryId, number: 1 } });
+    await prisma.reviewJob.update({ where: { id: oldest.id }, data: { status: "completed", finishedAt: new Date() } });
+    expect(await enqueueFromWebhook({ repositoryId, number: 99, headSha: "z", trigger: "webhook" })).toMatchObject({
+      queued: true,
+      job: { status: "queued", headSha: "z" },
     });
   });
 

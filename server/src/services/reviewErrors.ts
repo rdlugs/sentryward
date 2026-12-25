@@ -1,7 +1,7 @@
 import type { ReviewStatus } from "../generated/prisma/client.ts";
 import { CREDENTIALS_REJECTED_REASON } from "./providers/credentials.ts";
 import { POLICY_PREFIX } from "./privacyPolicy.ts";
-import { ACCESS_LOST_REASON, DISABLED_REASON, NO_REPOSITORY_REASON } from "../worker/queue.ts";
+import { ACCESS_LOST_REASON, DISABLED_REASON, NO_REPOSITORY_REASON, QUEUE_FULL_REASON } from "../worker/queue.ts";
 
 // What a review's stored error is about, so the dashboard can link to the page
 // that fixes it. Derived when the review is read rather than stored, so older
@@ -37,6 +37,7 @@ export function errorKind(status: ReviewStatus, error: string | null): ReviewErr
   const lines = error.split("\n").map((line) => line.replace(PASS_PREFIX, ""));
   const any = (pattern: RegExp) => lines.some((line) => pattern.test(line));
   if (lines.includes(DISABLED_REASON)) return "repo_disabled";
+  if (lines.includes(QUEUE_FULL_REASON)) return null;
   if (lines.includes(ACCESS_LOST_REASON) || lines.includes(NO_REPOSITORY_REASON)) return "forge_access";
   if (lines.includes(CREDENTIALS_REJECTED_REASON) || any(FORGE_TOKEN)) return "forge_credentials";
   if (lines.some((line) => line.startsWith(POLICY_PREFIX))) return "privacy";

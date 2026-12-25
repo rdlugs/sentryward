@@ -160,6 +160,8 @@ async function supersedeAndCreate(tx: Prisma.TransactionClient, input: EnqueueIn
 // burst of pushes must not pile up work: a repository holds at most this many
 // queued jobs (newer pushes already supersede older ones).
 const MAX_QUEUED_PER_REPOSITORY = 10;
+export const QUEUE_FULL_REASON =
+  `Skipped because ${MAX_QUEUED_PER_REPOSITORY} other changes are already queued for this repository`;
 
 export type WebhookEnqueueResult =
   | { queued: true; job: ReviewJob }
@@ -200,7 +202,22 @@ export async function enqueueFromWebhook(input: EnqueueInput): Promise<WebhookEn
     const queued = await tx.reviewJob.count({
       where: { repositoryId: input.repositoryId, status: "queued", number: { not: input.number }, trial: false },
     });
-    if (queued >= MAX_QUEUED_PER_REPOSITORY) return { queued: false, reason: "queue_full" };
+    if (queued >= MAX_QUEUED_PER_REPOSITORY) {
+      // Record a skipped job instead of dropping the webhook silently, so the
+      // change shows up in the dashboard with its reason and can be rerun.
+      // Because skipped jobs do not block webhook deduplication, a later push
+      // or retry can still queue this head once there is room.
+      await tx.reviewJob.create({
+        data: {
+          ...input,
+          status: "skipped",
+          verdict: null,
+          error: QUEUE_FULL_REASON,
+          finishedAt: new Date(),
+        },
+      });
+      return { queued: false, reason: "queue_full" };
+    }
 
     return { queued: true, job: await supersedeAndCreate(tx, input) };
   });

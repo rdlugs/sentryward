@@ -7,7 +7,7 @@ import { errorKind } from "../src/services/reviewErrors.ts";
 import { modelChain } from "../src/review/llm/providers.ts";
 import { resolveRoutes, type LlmCredentials } from "../src/worker/llmRoutes.ts";
 import { routedGenerate } from "../src/worker/llmStack.ts";
-import { ACCESS_LOST_REASON, DISABLED_REASON, NO_REPOSITORY_REASON } from "../src/worker/queue.ts";
+import { ACCESS_LOST_REASON, DISABLED_REASON, NO_REPOSITORY_REASON, QUEUE_FULL_REASON } from "../src/worker/queue.ts";
 import { skipReason } from "../src/worker/runJob.ts";
 
 const noCredentials: LlmCredentials = { keys: {}, connections: {} };
@@ -101,6 +101,7 @@ describe("errorKind", () => {
     );
     expect(draft).not.toBeNull();
     expect(errorKind("skipped", draft)).toBe("trigger");
+    expect(errorKind("skipped", QUEUE_FULL_REASON)).toBeNull();
   });
 
   it("finds a known error among several stored on one line each", () => {
